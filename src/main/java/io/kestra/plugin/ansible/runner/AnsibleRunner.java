@@ -116,7 +116,7 @@ import lombok.experimental.SuperBuilder;
                 tasks:
                   - id: run_ansible
                     type: io.kestra.plugin.ansible.runner.AnsibleRunner
-                    containerImage: ghcr.io/ansible/community-ansible-dev-tools:v26.10.1
+                    containerImage: ghcr.io/ansible/community-ansible-dev-tools:v26.11.1
                     namespaceFiles:
                       enabled: true
                     project:
@@ -179,7 +179,7 @@ import lombok.experimental.SuperBuilder;
 )
 public class AnsibleRunner extends AbstractExecScript implements RunnableTask<AnsibleRunner.Output> {
 
-    private static final String DEFAULT_CONTAINER_IMAGE = "ghcr.io/ansible/community-ansible-dev-tools:v26.10.1";
+    private static final String DEFAULT_CONTAINER_IMAGE = "ghcr.io/ansible/community-ansible-dev-tools:v26.11.1";
     private static final Pattern PKG_ALLOWLIST = Pattern.compile("^[a-zA-Z0-9_][a-zA-Z0-9_\\-\\.\\=\\>\\<\\~]*$");
     private static final Pattern WHITESPACE_PATTERN = Pattern.compile(".*\\s.*");
     private static final String DEFAULT_PLAYBOOK = "site.yml";
@@ -191,7 +191,7 @@ public class AnsibleRunner extends AbstractExecScript implements RunnableTask<An
     @Schema(
         title = "Execution Environment container image",
         description = """
-            Defaults to `ghcr.io/ansible/community-ansible-dev-tools:v26.10.1`, a Fedora-based image that runs as root to allow package installation.
+            Defaults to `ghcr.io/ansible/community-ansible-dev-tools:v26.11.1`, a Fedora-based image that runs as root to allow package installation.
             The default image provides Python 3.14 and ansible-core 2.21.5.
             Check playbooks and pinned dependencies for compatibility, or set a custom image with the required Ansible and Python versions.
             """
@@ -669,8 +669,11 @@ public class AnsibleRunner extends AbstractExecScript implements RunnableTask<An
                     runContext.logger().warn("Unable to emit the per-task logs of the failed run: {}", e.getMessage());
                 }
                 runContext.logger().error("Ansible Runner failed. Results: {}, Artifacts: {}, Logs: {}", resultsUri, artifactsUri, logFileUri);
+                var rcDescription = telemetry.rc == null
+                    ? "with no valid return code in the rc artifact"
+                    : "and exit code " + telemetry.rc;
                 throw new RunnableTaskException(
-                    "Ansible Runner failed with status '" + telemetry.status + "' and exit code " + telemetry.rc +
+                    "Ansible Runner failed with status '" + telemetry.status + "' " + rcDescription +
                         " on hosts: " + telemetry.failedHosts,
                     null,
                     output
@@ -1440,7 +1443,7 @@ public class AnsibleRunner extends AbstractExecScript implements RunnableTask<An
     private ExecutionTelemetry parseTelemetry(RunContext runContext, Path identArtifactsDir, int processExitCode, LogsMode logsMode, boolean streamLogs, boolean saveArtifacts,
         long maxLogLines, AnsibleRunnerLogConsumer logConsumer, SecretMasker secretMasker) {
         var status = "failed";
-        var rc = processExitCode;
+        Integer rc = processExitCode;
         var failedHostsSet = new LinkedHashSet<String>();
         var failedTasks = new ArrayList<Map<String, Object>>();
         var stats = new HashMap<String, Object>();
@@ -1476,6 +1479,7 @@ public class AnsibleRunner extends AbstractExecScript implements RunnableTask<An
                 try {
                     rc = Integer.parseInt(Files.readString(rcFile, StandardCharsets.UTF_8).trim());
                 } catch (Exception e) {
+                    rc = null;
                     runContext.logger().warn("Failed to parse rc file: {}", e.getMessage());
                 }
             }
@@ -1774,7 +1778,7 @@ public class AnsibleRunner extends AbstractExecScript implements RunnableTask<An
 
     private record ExecutionTelemetry(
         String status,
-        int rc,
+        Integer rc,
         List<String> failedHosts,
         Map<String, Object> stats,
         RunnerSummary summary,
