@@ -16,6 +16,7 @@ import io.kestra.core.junit.annotations.KestraTest;
 import io.kestra.core.models.executions.LogEntry;
 import io.kestra.core.models.flows.State;
 import io.kestra.core.models.property.Property;
+import io.kestra.core.models.tasks.RunnableTaskException;
 import io.kestra.core.models.tasks.runners.TaskCommands;
 import io.kestra.core.models.tasks.runners.TaskRunner;
 import io.kestra.core.models.tasks.runners.TaskRunnerDetailResult;
@@ -876,6 +877,28 @@ class AnsibleRunnerTest {
         assertThat(e.getMessage(), containsString("runnerEnv"));
     }
 
+    @Test
+    void invalidRcArtifactIsReportedAsUnknown() throws Exception {
+        var runContext = newRunContext();
+        var task = AnsibleRunner.builder()
+            .taskRunner(
+                MockAnsibleTaskRunner.builder()
+                    .artifactStatus("failed")
+                    .artifactRc("None")
+                    .build()
+            )
+            .project(Project.builder().inline(Property.ofValue("- hosts: localhost\n  tasks: []\n")).build())
+            .inventory(Inventory.builder().inline(Property.ofValue("localhost ansible_connection=local\n")).build())
+            .build();
+
+        RunnableTaskException thrown = assertThrows(RunnableTaskException.class, () -> task.run(runContext));
+
+        assertThat(thrown.getMessage(), containsString("with no valid return code in the rc artifact"));
+        assertThat(thrown.getMessage(), not(containsString("exit code 0")));
+        assertNotNull(thrown.getOutput());
+        assertNull(((AnsibleRunner.Output) thrown.getOutput()).getRc());
+    }
+
     private static AnsibleRunner.AnsibleRunnerBuilder<?, ?> capturedTask(CapturingTaskRunner runner) {
         return AnsibleRunner.builder()
             .taskRunner(runner)
@@ -911,7 +934,16 @@ class AnsibleRunnerTest {
         protected String type = MockAnsibleTaskRunner.class.getName();
 
         @Builder.Default
-        private String expectedContainerImage = "ghcr.io/ansible/community-ansible-dev-tools:v26.10.1";
+        private String expectedContainerImage = "ghcr.io/ansible/community-ansible-dev-tools:v26.11.1";
+
+        @Builder.Default
+        private String artifactStatus = "successful";
+
+        @Builder.Default
+        private String artifactRc = "0";
+
+        @Builder.Default
+        private int processExitCode = 0;
 
         private List<Map<String, Object>> customEvents;
 
@@ -989,8 +1021,8 @@ class AnsibleRunnerTest {
             Path jobEvents = identArtifacts.resolve("job_events");
             Files.createDirectories(jobEvents);
 
-            Files.writeString(identArtifacts.resolve("status"), "successful\n", StandardCharsets.UTF_8);
-            Files.writeString(identArtifacts.resolve("rc"), "0\n", StandardCharsets.UTF_8);
+            Files.writeString(identArtifacts.resolve("status"), artifactStatus + "\n", StandardCharsets.UTF_8);
+            Files.writeString(identArtifacts.resolve("rc"), artifactRc + "\n", StandardCharsets.UTF_8);
 
             if (customEvents != null) {
                 int counter = 1;
@@ -1034,7 +1066,7 @@ class AnsibleRunnerTest {
                 }
             }
 
-            return new TaskRunnerResult<>(0, taskCommands.getLogConsumer());
+            return new TaskRunnerResult<>(processExitCode, taskCommands.getLogConsumer());
         }
 
         @Override
