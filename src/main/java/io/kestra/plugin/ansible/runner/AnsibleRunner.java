@@ -174,6 +174,26 @@ import lombok.experimental.SuperBuilder;
                     inventory:
                       file: inventory.ini
                 """
+        ),
+        @Example(
+            title = "Execute a playbook that reads Ansible Vault-encrypted variables, with the vault password from a Kestra secret.",
+            full = true,
+            code = """
+                id: run_ansible_vault
+                namespace: company.team
+
+                tasks:
+                  - id: run_ansible
+                    type: io.kestra.plugin.ansible.runner.AnsibleRunner
+                    namespaceFiles:
+                      enabled: true
+                    project:
+                      playbook: site.yml
+                    inventory:
+                      file: inventory.ini
+                    runnerEnv:
+                      vaultPassword: "{{ secret('ANSIBLE_VAULT_PASSWORD') }}"
+                """
         )
     }
 )
@@ -183,6 +203,7 @@ public class AnsibleRunner extends AbstractExecScript implements RunnableTask<An
     private static final Pattern PKG_ALLOWLIST = Pattern.compile("^[a-zA-Z0-9_][a-zA-Z0-9_\\-\\.\\=\\>\\<\\~]*$");
     private static final Pattern WHITESPACE_PATTERN = Pattern.compile(".*\\s.*");
     private static final String DEFAULT_PLAYBOOK = "site.yml";
+    static final String VAULT_PASSWORD_PROMPT = "^Vault password:\\s*?$";
     private static final long DEFAULT_MAX_OUTPUTS_SIZE = 10 * 1024 * 1024L; // 10MB
     private static final long DEFAULT_MAX_LOG_LINES = 10_000L;
     private static final int LOG_BATCH_SIZE = 100;
@@ -443,8 +464,9 @@ public class AnsibleRunner extends AbstractExecScript implements RunnableTask<An
             resolveProjectSource(runContext, workingDir, projectDir, runnerDir, resolvedPlaybook);
             resolveInventory(runContext, workingDir, projectDir, inventoryDir);
 
-            var rPasswords = renderPasswords(runContext);
-            var mergedExtraVars = populateEnvDir(runContext, envDir, rPasswords);
+            var rVaultPassword = renderVaultPassword(runContext);
+            var rPasswords = renderPasswords(runContext, rVaultPassword);
+            var mergedExtraVars = populateEnvDir(runContext, envDir, rPasswords, rVaultPassword != null);
 
             var ident = IdUtils.create();
             var rImage = runContext.render(this.containerImage).as(String.class).orElse(DEFAULT_CONTAINER_IMAGE);
@@ -1148,19 +1170,38 @@ public class AnsibleRunner extends AbstractExecScript implements RunnableTask<An
         }
     }
 
-    private Map<String, String> renderPasswords(RunContext runContext) throws IllegalVariableEvaluationException {
-        if (this.runnerEnv == null || this.runnerEnv.getPasswords() == null) {
-            return Map.of();
+    private Map<String, String> renderPasswords(RunContext runContext, String rVaultPassword) throws IllegalVariableEvaluationException {
+        var rPasswords = new HashMap<String, String>();
+        if (this.runnerEnv != null && this.runnerEnv.getPasswords() != null) {
+            var rConfigured = runContext.render(this.runnerEnv.getPasswords()).asMap(String.class, String.class);
+            if (rConfigured != null) {
+                rPasswords.putAll(rConfigured);
+            }
         }
-        var rPasswords = runContext.render(this.runnerEnv.getPasswords()).asMap(String.class, String.class);
-        if (rPasswords == null || rPasswords.isEmpty()) {
-            return Map.of();
+        if (rVaultPassword != null) {
+            rPasswords.put(VAULT_PASSWORD_PROMPT, rVaultPassword);
         }
         return Map.copyOf(rPasswords);
     }
 
-    private Map<String, Object> populateEnvDir(RunContext runContext, Path envDir, Map<String, String> rPasswords) throws Exception {
+    private String renderVaultPassword(RunContext runContext) throws IllegalVariableEvaluationException {
+        if (this.runnerEnv == null || this.runnerEnv.getVaultPassword() == null) {
+            return null;
+        }
+        var rVaultPassword = runContext.render(this.runnerEnv.getVaultPassword()).as(String.class).orElse(null);
+        if (rVaultPassword == null || rVaultPassword.isBlank()) {
+            throw new IllegalArgumentException(
+                "runnerEnv.vaultPassword rendered to an empty value. Check that the secret it references exists and is not empty, or remove vaultPassword."
+            );
+        }
+        return rVaultPassword;
+    }
+
+    private Map<String, Object> populateEnvDir(RunContext runContext, Path envDir, Map<String, String> rPasswords, boolean askVaultPass) throws Exception {
         var cmdArgs = new ArrayList<String>();
+        if (askVaultPass) {
+            cmdArgs.add("--ask-vault-pass");
+        }
         if (Boolean.TRUE.equals(runContext.render(this.checkMode).as(Boolean.class).orElse(false))) {
             cmdArgs.add("--check");
         }
