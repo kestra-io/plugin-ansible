@@ -4,12 +4,12 @@ Run Ansible playbooks and ad-hoc commands from Kestra flows inside a container w
 
 ## Common properties
 
-`containerImage` defaults to `cytopia/ansible:latest-tools`. `taskRunner` controls where the container runs — defaults to Docker. Pass inventory files, playbooks, and other supporting files via `inputFiles` (inline content) or pull them from [namespace files](https://kestra.io/docs/concepts/namespace-files). Target host credentials (SSH keys, passwords) are supplied through the inventory file using standard Ansible inventory variables rather than plugin-level properties.
+`containerImage` defaults to `cytopia/ansible:latest-tools`. `taskRunner` controls where the container runs — defaults to Docker. Pass inventory files, playbooks, and other supporting files via `inputFiles` (inline content) or pull them from [namespace files](https://kestra.io/docs/concepts/namespace-files). For the CLI tasks, target host credentials (SSH keys, passwords) are supplied through the inventory file using standard Ansible inventory variables rather than plugin-level properties.
 
 ## Tasks
 
 
-`runner.AnsibleRunner` is the enterprise-grade orchestrator that runs playbooks within containerized Ansible Execution Environments (EEs). It enforces a strict tri-layer contract mapping Kestra inputs into isolated `/runner/project`, `/runner/inventory`, and `/runner/env` structures. By extracting execution telemetry and automatically masking multi-line secrets like SSH keys, `AnsibleRunner` is best suited for robust, traceable CI/CD workflows and multi-node Ansible automation.
+`runner.AnsibleRunner` is the enterprise-grade orchestrator that runs playbooks within containerized Ansible Execution Environments (EEs). It enforces a strict tri-layer contract mapping Kestra inputs into isolated `/runner/project`, `/runner/inventory`, and `/runner/env` structures. By extracting execution telemetry and automatically masking multi-line secrets like SSH keys, `AnsibleRunner` is best suited for robust, traceable CI/CD workflows and multi-node Ansible automation. Its secret properties are `runnerEnv.passwords`, `runnerEnv.sshKey` and `runnerEnv.vaultPassword`; only the default vault ID is supported.
 
 `cli.AnsibleCLI` runs one or more Ansible CLI commands set in `commands` (e.g. `ansible-playbook site.yml -i inventory.ini`). Use `beforeCommands` to run setup steps before the main commands, `env` to inject environment variables, and `outputFiles` to capture files produced during execution. Set `ansibleConfig` to supply a custom `ansible.cfg`; if omitted, Kestra generates one automatically with its structured output callback enabled.
 

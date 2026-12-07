@@ -1,6 +1,5 @@
 package io.kestra.plugin.ansible.runner;
 
-import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.List;
@@ -28,6 +27,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 @KestraTest
 class AnsibleRunnerVaultPasswordTest {
     private static final String VAULT_SECRET = "vaultPass-7f3K9q";
+    private static final String VAULT_PASSWORD_PROMPT = "^Vault password:\\s*?$";
 
     @Inject
     private RunContextFactory runContextFactory;
@@ -63,9 +63,9 @@ class AnsibleRunnerVaultPasswordTest {
         assertThat(cmdline, not(containsString(VAULT_SECRET)));
 
         var passwords = JacksonMapper.ofJson().readValue(Files.readString(envBackup.resolve("passwords")), Map.class);
-        assertThat(passwords, is(Map.of(AnsibleRunner.VAULT_PASSWORD_PROMPT, VAULT_SECRET)));
+        assertThat(passwords, is(Map.of(VAULT_PASSWORD_PROMPT, VAULT_SECRET)));
 
-        try (InputStream is = runContext.storage().getFile(output.getOutputLogFile())) {
+        try (var is = runContext.storage().getFile(output.getOutputLogFile())) {
             var logContent = new String(is.readAllBytes(), StandardCharsets.UTF_8);
             assertThat(logContent, not(containsString(VAULT_SECRET)));
         }
@@ -79,7 +79,7 @@ class AnsibleRunnerVaultPasswordTest {
                 Property.ofValue(
                     Map.of(
                         "^BECOME password:\\s*?$", "become-pass-123",
-                        AnsibleRunner.VAULT_PASSWORD_PROMPT, "stale-vault-pass"
+                        VAULT_PASSWORD_PROMPT, "stale-vault-pass"
                     )
                 )
             )
@@ -95,7 +95,7 @@ class AnsibleRunnerVaultPasswordTest {
             passwords, is(
                 Map.of(
                     "^BECOME password:\\s*?$", "become-pass-123",
-                    AnsibleRunner.VAULT_PASSWORD_PROMPT, VAULT_SECRET
+                    VAULT_PASSWORD_PROMPT, VAULT_SECRET
                 )
             )
         );
@@ -107,7 +107,7 @@ class AnsibleRunnerVaultPasswordTest {
 
         task(
             ComprehensiveMockRunner.builder().build(),
-            RunnerEnv.builder().passwords(Property.ofValue(Map.of(AnsibleRunner.VAULT_PASSWORD_PROMPT, VAULT_SECRET))).build()
+            RunnerEnv.builder().passwords(Property.ofValue(Map.of(VAULT_PASSWORD_PROMPT, VAULT_SECRET))).build()
         ).run(runContext);
 
         var cmdline = runContext.workingDir().path().resolve("runner/env_backup/cmdline");

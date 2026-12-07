@@ -203,7 +203,7 @@ public class AnsibleRunner extends AbstractExecScript implements RunnableTask<An
     private static final Pattern PKG_ALLOWLIST = Pattern.compile("^[a-zA-Z0-9_][a-zA-Z0-9_\\-\\.\\=\\>\\<\\~]*$");
     private static final Pattern WHITESPACE_PATTERN = Pattern.compile(".*\\s.*");
     private static final String DEFAULT_PLAYBOOK = "site.yml";
-    static final String VAULT_PASSWORD_PROMPT = "^Vault password:\\s*?$";
+    private static final String VAULT_PASSWORD_PROMPT = "^Vault password:\\s*?$";
     private static final long DEFAULT_MAX_OUTPUTS_SIZE = 10 * 1024 * 1024L; // 10MB
     private static final long DEFAULT_MAX_LOG_LINES = 10_000L;
     private static final int LOG_BATCH_SIZE = 100;
