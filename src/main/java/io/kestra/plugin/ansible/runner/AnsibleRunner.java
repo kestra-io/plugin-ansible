@@ -207,7 +207,7 @@ public class AnsibleRunner extends AbstractExecScript implements RunnableTask<An
     private static final long DEFAULT_MAX_OUTPUTS_SIZE = 10 * 1024 * 1024L; // 10MB
     private static final long DEFAULT_MAX_LOG_LINES = 10_000L;
     private static final int LOG_BATCH_SIZE = 100;
-    private static final Set<String> LEGACY_ENV_KEYS = Set.of("envVars", "passwords", "sshKey", "extraVars", "extraVarsFiles");
+    private static final Set<String> LEGACY_ENV_KEYS = Set.of("envVars", "passwords", "sshKey", "extraVars", "extraVarsFiles", "vaultPassword");
 
     @Schema(
         title = "Execution Environment container image",
@@ -421,7 +421,7 @@ public class AnsibleRunner extends AbstractExecScript implements RunnableTask<An
         if (rawEnv.keySet().stream().anyMatch(LEGACY_ENV_KEYS::contains)) {
             throw new IllegalArgumentException(
                 "AnsibleRunner: 'env' is now a map of container environment variables and the nested options were renamed 'runnerEnv'; "
-                    + "move envVars, passwords, sshKey, extraVars and extraVarsFiles under 'runnerEnv'"
+                    + "move envVars, passwords, sshKey, extraVars, extraVarsFiles and vaultPassword under 'runnerEnv'"
             );
         }
     }

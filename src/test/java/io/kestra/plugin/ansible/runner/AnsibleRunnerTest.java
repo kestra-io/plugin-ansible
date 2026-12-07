@@ -876,6 +876,18 @@ class AnsibleRunnerTest {
         assertThat(e.getMessage(), containsString("runnerEnv"));
     }
 
+    @Test
+    void legacyEnvVaultPassword_isRejectedWithoutLeakingIt() {
+        var task = capturedTask(CapturingTaskRunner.builder().build())
+            .env(Property.ofValue(Map.of("vaultPassword", "s3cr3t-vault")))
+            .build();
+
+        var e = assertThrows(IllegalArgumentException.class, () -> task.run(newRunContext()));
+
+        assertThat(e.getMessage(), containsString("vaultPassword under 'runnerEnv'"));
+        assertThat(e.getMessage(), not(containsString("s3cr3t-vault")));
+    }
+
     private static AnsibleRunner.AnsibleRunnerBuilder<?, ?> capturedTask(CapturingTaskRunner runner) {
         return AnsibleRunner.builder()
             .taskRunner(runner)
