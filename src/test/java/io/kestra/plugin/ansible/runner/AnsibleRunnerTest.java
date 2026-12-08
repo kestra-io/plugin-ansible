@@ -176,7 +176,7 @@ class AnsibleRunnerTest {
     @Test
     void rcNone_isNotReportedAsExitCodeZero() {
         // ansible-runner writes rc=None, with an empty stdout, when ansible-playbook ends without an exit status (#186)
-        TaskRunner<?> mockRunner = MockAnsibleTaskRunner.builder()
+        var mockRunner = MockAnsibleTaskRunner.builder()
             .runnerStatus("failed")
             .runnerRc("None")
             .customEvents(List.of())
@@ -196,7 +196,7 @@ class AnsibleRunnerTest {
     @Test
     void rcNone_includesRunnerOutputInTheError() {
         // When ansible-playbook cannot be spawned, ansible-runner writes the reason to artifacts/<ident>/stdout
-        TaskRunner<?> mockRunner = MockAnsibleTaskRunner.builder()
+        var mockRunner = MockAnsibleTaskRunner.builder()
             .runnerStatus("failed")
             .runnerRc("None")
             .runnerStdout("The command was not found or was not executable: ansible-playbook.\n")
@@ -213,11 +213,11 @@ class AnsibleRunnerTest {
     void rcNone_readsOnlyTheEndOfALargeRunnerOutput() {
         // ansible-playbook killed mid-run (e.g. out of memory) can leave a large stdout; only its tail is read
         var stdout = new StringBuilder();
-        for (int i = 0; i < 20_000; i++) {
+        for (var i = 0; i < 20_000; i++) {
             stdout.append("TASK [line ").append(i).append("] ok: [localhost] é\n");
         }
         stdout.append("Killed\n");
-        TaskRunner<?> mockRunner = MockAnsibleTaskRunner.builder()
+        var mockRunner = MockAnsibleTaskRunner.builder()
             .runnerStatus("failed")
             .runnerRc("None")
             .runnerStdout(stdout.toString())
@@ -235,7 +235,7 @@ class AnsibleRunnerTest {
 
     @Test
     void failedRunWithExitCode_keepsTheExitCodeInTheError() {
-        TaskRunner<?> mockRunner = MockAnsibleTaskRunner.builder()
+        var mockRunner = MockAnsibleTaskRunner.builder()
             .runnerStatus("failed")
             .runnerRc("2")
             .build();

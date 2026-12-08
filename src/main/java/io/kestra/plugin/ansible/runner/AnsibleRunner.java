@@ -1870,7 +1870,9 @@ public class AnsibleRunner extends AbstractExecScript implements RunnableTask<An
 
         @Schema(
             title = "Return code of the runner process",
-            description = "Null when ansible-runner recorded no return code, i.e. ansible-playbook ended without an exit status (killed by a signal, or it never started)."
+            description = """
+                Null when ansible-runner recorded no return code, i.e. ansible-playbook ended without an exit status (killed by a signal, or it never started).
+                """
         )
         private Integer rc;
 
