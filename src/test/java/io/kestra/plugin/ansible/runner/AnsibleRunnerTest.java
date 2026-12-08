@@ -16,6 +16,7 @@ import io.kestra.core.junit.annotations.KestraTest;
 import io.kestra.core.models.executions.LogEntry;
 import io.kestra.core.models.flows.State;
 import io.kestra.core.models.property.Property;
+import io.kestra.core.models.tasks.RunnableTaskException;
 import io.kestra.core.models.tasks.runners.TaskCommands;
 import io.kestra.core.models.tasks.runners.TaskRunner;
 import io.kestra.core.models.tasks.runners.TaskRunnerDetailResult;
@@ -153,6 +154,72 @@ class AnsibleRunnerTest {
             assertThat(bytes[0], is((byte) 'P'));
             assertThat(bytes[1], is((byte) 'K'));
         }
+    }
+
+    private static AnsibleRunner inlineLocalhostTask(TaskRunner<?> taskRunner) {
+        return AnsibleRunner.builder()
+            .taskRunner(taskRunner)
+            .project(
+                Project.builder()
+                    .playbook(Property.ofValue("test.yml"))
+                    .source(Property.ofValue("- hosts: localhost\n  gather_facts: false\n  tasks: []\n"))
+                    .build()
+            )
+            .inventory(
+                Inventory.builder()
+                    .inline(Property.ofValue("localhost ansible_connection=local\n"))
+                    .build()
+            )
+            .build();
+    }
+
+    @Test
+    void rcNone_isNotReportedAsExitCodeZero() {
+        // ansible-runner writes rc=None, with an empty stdout, when ansible-playbook ends without an exit status (#186)
+        TaskRunner<?> mockRunner = MockAnsibleTaskRunner.builder()
+            .runnerStatus("failed")
+            .runnerRc("None")
+            .customEvents(List.of())
+            .build();
+
+        var exception = assertThrows(RunnableTaskException.class, () -> inlineLocalhostTask(mockRunner).run(newRunContext()));
+
+        assertThat(exception.getMessage(), not(containsString("exit code 0")));
+        assertThat(exception.getMessage(), containsString("no exit code"));
+        assertThat(exception.getMessage(), containsString("containerImage"));
+        assertThat(exception.getMessage(), containsString("ansible-runner captured no output"));
+        var output = (AnsibleRunner.Output) exception.getOutput();
+        assertThat(output.getStatus(), is("failed"));
+        assertNull(output.getRc());
+    }
+
+    @Test
+    void rcNone_includesRunnerOutputInTheError() {
+        // When ansible-playbook cannot be spawned, ansible-runner writes the reason to artifacts/<ident>/stdout
+        TaskRunner<?> mockRunner = MockAnsibleTaskRunner.builder()
+            .runnerStatus("failed")
+            .runnerRc("None")
+            .runnerStdout("The command was not found or was not executable: ansible-playbook.\n")
+            .customEvents(List.of())
+            .build();
+
+        var exception = assertThrows(RunnableTaskException.class, () -> inlineLocalhostTask(mockRunner).run(newRunContext()));
+
+        assertThat(exception.getMessage(), containsString("The command was not found or was not executable: ansible-playbook."));
+        assertNull(((AnsibleRunner.Output) exception.getOutput()).getRc());
+    }
+
+    @Test
+    void failedRunWithExitCode_keepsTheExitCodeInTheError() {
+        TaskRunner<?> mockRunner = MockAnsibleTaskRunner.builder()
+            .runnerStatus("failed")
+            .runnerRc("2")
+            .build();
+
+        var exception = assertThrows(RunnableTaskException.class, () -> inlineLocalhostTask(mockRunner).run(newRunContext()));
+
+        assertThat(exception.getMessage(), containsString("and exit code 2 on hosts: [router-2]"));
+        assertThat(((AnsibleRunner.Output) exception.getOutput()).getRc(), is(2));
     }
 
     @Test
@@ -911,9 +978,17 @@ class AnsibleRunnerTest {
         protected String type = MockAnsibleTaskRunner.class.getName();
 
         @Builder.Default
-        private String expectedContainerImage = "ghcr.io/ansible/community-ansible-dev-tools:v26.10.1";
+        private String expectedContainerImage = "ghcr.io/ansible/community-ansible-dev-tools:v26.11.1";
 
         private List<Map<String, Object>> customEvents;
+
+        @Builder.Default
+        private String runnerStatus = "successful";
+
+        @Builder.Default
+        private String runnerRc = "0";
+
+        private String runnerStdout;
 
         private Map<String, String> projectFileEdits;
 
@@ -989,8 +1064,11 @@ class AnsibleRunnerTest {
             Path jobEvents = identArtifacts.resolve("job_events");
             Files.createDirectories(jobEvents);
 
-            Files.writeString(identArtifacts.resolve("status"), "successful\n", StandardCharsets.UTF_8);
-            Files.writeString(identArtifacts.resolve("rc"), "0\n", StandardCharsets.UTF_8);
+            Files.writeString(identArtifacts.resolve("status"), runnerStatus + "\n", StandardCharsets.UTF_8);
+            Files.writeString(identArtifacts.resolve("rc"), runnerRc + "\n", StandardCharsets.UTF_8);
+            if (runnerStdout != null) {
+                Files.writeString(identArtifacts.resolve("stdout"), runnerStdout, StandardCharsets.UTF_8);
+            }
 
             if (customEvents != null) {
                 int counter = 1;

@@ -116,7 +116,7 @@ import lombok.experimental.SuperBuilder;
                 tasks:
                   - id: run_ansible
                     type: io.kestra.plugin.ansible.runner.AnsibleRunner
-                    containerImage: ghcr.io/ansible/community-ansible-dev-tools:v26.10.1
+                    containerImage: ghcr.io/ansible/community-ansible-dev-tools:v26.11.1
                     namespaceFiles:
                       enabled: true
                     project:
@@ -179,7 +179,8 @@ import lombok.experimental.SuperBuilder;
 )
 public class AnsibleRunner extends AbstractExecScript implements RunnableTask<AnsibleRunner.Output> {
 
-    private static final String DEFAULT_CONTAINER_IMAGE = "ghcr.io/ansible/community-ansible-dev-tools:v26.10.1";
+    private static final int RUNNER_OUTPUT_TAIL_LINES = 20;
+    private static final String DEFAULT_CONTAINER_IMAGE = "ghcr.io/ansible/community-ansible-dev-tools:v26.11.1";
     private static final Pattern PKG_ALLOWLIST = Pattern.compile("^[a-zA-Z0-9_][a-zA-Z0-9_\\-\\.\\=\\>\\<\\~]*$");
     private static final Pattern WHITESPACE_PATTERN = Pattern.compile(".*\\s.*");
     private static final String DEFAULT_PLAYBOOK = "site.yml";
@@ -191,7 +192,7 @@ public class AnsibleRunner extends AbstractExecScript implements RunnableTask<An
     @Schema(
         title = "Execution Environment container image",
         description = """
-            Defaults to `ghcr.io/ansible/community-ansible-dev-tools:v26.10.1`, a Fedora-based image that runs as root to allow package installation.
+            Defaults to `ghcr.io/ansible/community-ansible-dev-tools:v26.11.1`, a Fedora-based image that runs as root to allow package installation.
             The default image provides Python 3.14 and ansible-core 2.21.5.
             Check playbooks and pinned dependencies for compatibility, or set a custom image with the required Ansible and Python versions.
             """
@@ -670,8 +671,7 @@ public class AnsibleRunner extends AbstractExecScript implements RunnableTask<An
                 }
                 runContext.logger().error("Ansible Runner failed. Results: {}, Artifacts: {}, Logs: {}", resultsUri, artifactsUri, logFileUri);
                 throw new RunnableTaskException(
-                    "Ansible Runner failed with status '" + telemetry.status + "' and exit code " + telemetry.rc +
-                        " on hosts: " + telemetry.failedHosts,
+                    failureMessage(telemetry.status, telemetry.rc, telemetry.runnerOutputTail, telemetry.failedHosts),
                     null,
                     output
                 );
@@ -1440,7 +1440,8 @@ public class AnsibleRunner extends AbstractExecScript implements RunnableTask<An
     private ExecutionTelemetry parseTelemetry(RunContext runContext, Path identArtifactsDir, int processExitCode, LogsMode logsMode, boolean streamLogs, boolean saveArtifacts,
         long maxLogLines, AnsibleRunnerLogConsumer logConsumer, SecretMasker secretMasker) {
         var status = "failed";
-        var rc = processExitCode;
+        Integer rc = processExitCode;
+        String runnerOutputTail = null;
         var failedHostsSet = new LinkedHashSet<String>();
         var failedTasks = new ArrayList<Map<String, Object>>();
         var stats = new HashMap<String, Object>();
@@ -1473,11 +1474,20 @@ public class AnsibleRunner extends AbstractExecScript implements RunnableTask<An
 
             var rcFile = identArtifactsDir.resolve("rc");
             if (Files.exists(rcFile)) {
+                String rawRc = null;
                 try {
-                    rc = Integer.parseInt(Files.readString(rcFile, StandardCharsets.UTF_8).trim());
+                    rawRc = Files.readString(rcFile, StandardCharsets.UTF_8).trim();
+                    rc = Integer.parseInt(rawRc);
                 } catch (Exception e) {
-                    runContext.logger().warn("Failed to parse rc file: {}", e.getMessage());
+                    // ansible-runner writes `None` when ansible-playbook ended without an exit status (killed by a
+                    // signal, or never started). The process exit code is then 0 too, so it must not be used instead.
+                    rc = null;
+                    runContext.logger().warn("ansible-runner did not record a return code (rc file: '{}')", rawRc);
                 }
+            }
+
+            if (rc == null) {
+                runnerOutputTail = readRunnerOutputTail(identArtifactsDir, secretMasker);
             }
 
             var jobEventsDir = identArtifactsDir.resolve("job_events");
@@ -1706,7 +1716,7 @@ public class AnsibleRunner extends AbstractExecScript implements RunnableTask<An
             })
             .toList();
 
-        return new ExecutionTelemetry(status, rc, new ArrayList<>(failedHostsSet), stats, summaryBuilder.build(), failedTasks, taskEntries);
+        return new ExecutionTelemetry(status, rc, runnerOutputTail, new ArrayList<>(failedHostsSet), stats, summaryBuilder.build(), failedTasks, taskEntries);
     }
 
     private static boolean isTerminalHostEvent(String event) {
@@ -1772,9 +1782,44 @@ public class AnsibleRunner extends AbstractExecScript implements RunnableTask<An
         }
     }
 
+    /**
+     * Last lines of what ansible-runner captured from the ansible-playbook process ({@code artifacts/<ident>/stdout}),
+     * masked. When the process cannot be spawned, ansible-runner writes the reason there.
+     */
+    private static String readRunnerOutputTail(Path identArtifactsDir, SecretMasker secretMasker) {
+        var stdoutFile = identArtifactsDir.resolve("stdout");
+        if (!Files.isRegularFile(stdoutFile)) {
+            return null;
+        }
+        try {
+            var lines = Files.readAllLines(stdoutFile, StandardCharsets.UTF_8).stream()
+                .map(String::strip)
+                .filter(line -> !line.isEmpty())
+                .toList();
+            if (lines.isEmpty()) {
+                return null;
+            }
+            var tail = String.join("\n", lines.subList(Math.max(0, lines.size() - RUNNER_OUTPUT_TAIL_LINES), lines.size()));
+            return secretMasker.mask(tail);
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
+    static String failureMessage(String status, Integer rc, String runnerOutputTail, List<String> failedHosts) {
+        if (rc != null) {
+            return "Ansible Runner failed with status '" + status + "' and exit code " + rc + " on hosts: " + failedHosts;
+        }
+        return "Ansible Runner failed with status '" + status + "' and no exit code: ansible-playbook ended without an exit status "
+            + "(killed by a signal, or it never started), so no playbook task ran. Check that `containerImage` can run "
+            + "ansible-runner and ansible-playbook. "
+            + (runnerOutputTail != null ? "ansible-runner output:\n" + runnerOutputTail : "ansible-runner captured no output.");
+    }
+
     private record ExecutionTelemetry(
         String status,
-        int rc,
+        Integer rc,
+        String runnerOutputTail,
         List<String> failedHosts,
         Map<String, Object> stats,
         RunnerSummary summary,
@@ -1812,7 +1857,10 @@ public class AnsibleRunner extends AbstractExecScript implements RunnableTask<An
         @Schema(title = "Final execution status (successful, failed, timeout)")
         private String status;
 
-        @Schema(title = "Return code of the runner process")
+        @Schema(
+            title = "Return code of the runner process",
+            description = "Null when ansible-runner recorded no return code, i.e. ansible-playbook ended without an exit status (killed by a signal, or it never started)."
+        )
         private Integer rc;
 
         @Schema(title = "Total failed task count")
