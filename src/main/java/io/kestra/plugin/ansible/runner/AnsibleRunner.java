@@ -4,6 +4,7 @@ import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -180,6 +181,7 @@ import lombok.experimental.SuperBuilder;
 public class AnsibleRunner extends AbstractExecScript implements RunnableTask<AnsibleRunner.Output> {
 
     private static final int RUNNER_OUTPUT_TAIL_LINES = 20;
+    private static final int RUNNER_OUTPUT_TAIL_BYTES = 64 * 1024;
     private static final String DEFAULT_CONTAINER_IMAGE = "ghcr.io/ansible/community-ansible-dev-tools:v26.11.1";
     private static final Pattern PKG_ALLOWLIST = Pattern.compile("^[a-zA-Z0-9_][a-zA-Z0-9_\\-\\.\\=\\>\\<\\~]*$");
     private static final Pattern WHITESPACE_PATTERN = Pattern.compile(".*\\s.*");
@@ -193,7 +195,7 @@ public class AnsibleRunner extends AbstractExecScript implements RunnableTask<An
         title = "Execution Environment container image",
         description = """
             Defaults to `ghcr.io/ansible/community-ansible-dev-tools:v26.11.1`, a Fedora-based image that runs as root to allow package installation.
-            The default image provides Python 3.14 and ansible-core 2.21.5.
+            The default image provides Python 3.14, ansible-core 2.22.0 and ansible-runner 2.4.3.
             Check playbooks and pinned dependencies for compatibility, or set a custom image with the required Ansible and Python versions.
             """
     )
@@ -1474,15 +1476,17 @@ public class AnsibleRunner extends AbstractExecScript implements RunnableTask<An
 
             var rcFile = identArtifactsDir.resolve("rc");
             if (Files.exists(rcFile)) {
-                String rawRc = null;
                 try {
-                    rawRc = Files.readString(rcFile, StandardCharsets.UTF_8).trim();
-                    rc = Integer.parseInt(rawRc);
-                } catch (Exception e) {
-                    // ansible-runner writes `None` when ansible-playbook ended without an exit status (killed by a
-                    // signal, or never started). The process exit code is then 0 too, so it must not be used instead.
-                    rc = null;
-                    runContext.logger().warn("ansible-runner did not record a return code (rc file: '{}')", rawRc);
+                    var rawRc = Files.readString(rcFile, StandardCharsets.UTF_8).trim();
+                    try {
+                        rc = Integer.parseInt(rawRc);
+                    } catch (NumberFormatException e) {
+                        // ansible-runner writes None when ansible-playbook got no exit status; the process exit code is 0 then
+                        rc = null;
+                        runContext.logger().warn("ansible-runner did not record a return code (rc file: '{}')", rawRc);
+                    }
+                } catch (IOException e) {
+                    runContext.logger().warn("Failed to read rc file: {}", e.getMessage());
                 }
             }
 
@@ -1782,25 +1786,32 @@ public class AnsibleRunner extends AbstractExecScript implements RunnableTask<An
         }
     }
 
-    /**
-     * Last lines of what ansible-runner captured from the ansible-playbook process ({@code artifacts/<ident>/stdout}),
-     * masked. When the process cannot be spawned, ansible-runner writes the reason there.
-     */
     private static String readRunnerOutputTail(Path identArtifactsDir, SecretMasker secretMasker) {
         var stdoutFile = identArtifactsDir.resolve("stdout");
         if (!Files.isRegularFile(stdoutFile)) {
             return null;
         }
-        try {
-            var lines = Files.readAllLines(stdoutFile, StandardCharsets.UTF_8).stream()
+        try (var channel = Files.newByteChannel(stdoutFile)) {
+            var size = channel.size();
+            var buffer = ByteBuffer.allocate((int) Math.min(size, RUNNER_OUTPUT_TAIL_BYTES));
+            channel.position(size - buffer.capacity());
+            while (buffer.hasRemaining()) {
+                if (channel.read(buffer) < 0) {
+                    break;
+                }
+            }
+            // new String() replaces malformed bytes instead of throwing, e.g. a multi-byte character cut by the window
+            var lines = new String(buffer.array(), 0, buffer.position(), StandardCharsets.UTF_8).lines()
                 .map(String::strip)
                 .filter(line -> !line.isEmpty())
                 .toList();
+            if (size > buffer.capacity() && !lines.isEmpty()) {
+                lines = lines.subList(1, lines.size()); // first line may be cut by the window
+            }
             if (lines.isEmpty()) {
                 return null;
             }
-            var tail = String.join("\n", lines.subList(Math.max(0, lines.size() - RUNNER_OUTPUT_TAIL_LINES), lines.size()));
-            return secretMasker.mask(tail);
+            return secretMasker.mask(String.join("\n", lines.subList(Math.max(0, lines.size() - RUNNER_OUTPUT_TAIL_LINES), lines.size())));
         } catch (IOException e) {
             return null;
         }

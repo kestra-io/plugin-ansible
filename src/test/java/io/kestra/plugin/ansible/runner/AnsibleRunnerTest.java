@@ -210,6 +210,30 @@ class AnsibleRunnerTest {
     }
 
     @Test
+    void rcNone_readsOnlyTheEndOfALargeRunnerOutput() {
+        // ansible-playbook killed mid-run (e.g. out of memory) can leave a large stdout; only its tail is read
+        var stdout = new StringBuilder();
+        for (int i = 0; i < 20_000; i++) {
+            stdout.append("TASK [line ").append(i).append("] ok: [localhost] é\n");
+        }
+        stdout.append("Killed\n");
+        TaskRunner<?> mockRunner = MockAnsibleTaskRunner.builder()
+            .runnerStatus("failed")
+            .runnerRc("None")
+            .runnerStdout(stdout.toString())
+            .customEvents(List.of())
+            .build();
+
+        var exception = assertThrows(RunnableTaskException.class, () -> inlineLocalhostTask(mockRunner).run(newRunContext()));
+
+        var tail = exception.getMessage().substring(exception.getMessage().indexOf("ansible-runner output:"));
+        assertThat(tail, endsWith("Killed"));
+        assertThat(tail, containsString("TASK [line 19981]"));
+        assertThat(tail, not(containsString("TASK [line 19980]")));
+        assertThat(tail.lines().count(), is(21L));
+    }
+
+    @Test
     void failedRunWithExitCode_keepsTheExitCodeInTheError() {
         TaskRunner<?> mockRunner = MockAnsibleTaskRunner.builder()
             .runnerStatus("failed")
