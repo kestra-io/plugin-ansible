@@ -1811,7 +1811,7 @@ public class AnsibleRunner extends AbstractExecScript implements RunnableTask<An
             return "Ansible Runner failed with status '" + status + "' and exit code " + rc + " on hosts: " + failedHosts;
         }
         return "Ansible Runner failed with status '" + status + "' and no exit code: ansible-playbook ended without an exit status "
-            + "(killed by a signal, or it never started), so no playbook task ran. Check that `containerImage` can run "
+            + "(killed by a signal, or it never started). Check that `containerImage` can run "
             + "ansible-runner and ansible-playbook. "
             + (runnerOutputTail != null ? "ansible-runner output:\n" + runnerOutputTail : "ansible-runner captured no output.");
     }
