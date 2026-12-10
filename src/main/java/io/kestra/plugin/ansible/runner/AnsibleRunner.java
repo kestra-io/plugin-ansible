@@ -204,6 +204,8 @@ public class AnsibleRunner extends AbstractExecScript implements RunnableTask<An
     private static final Pattern WHITESPACE_PATTERN = Pattern.compile(".*\\s.*");
     private static final String DEFAULT_PLAYBOOK = "site.yml";
     private static final String VAULT_PASSWORD_PROMPT = "^Vault password:\\s*?$";
+    private static final String ANSIBLE_VAULT_HEADER = "$ANSIBLE_VAULT";
+    private static final Pattern INLINE_VAULT_TAG = Pattern.compile("(?::|-)[ \\t]+!vault\\b");
     private static final long DEFAULT_MAX_OUTPUTS_SIZE = 10 * 1024 * 1024L; // 10MB
     private static final long DEFAULT_MAX_LOG_LINES = 10_000L;
     private static final int LOG_BATCH_SIZE = 100;
@@ -1437,13 +1439,15 @@ public class AnsibleRunner extends AbstractExecScript implements RunnableTask<An
     }
 
     private Map<String, Object> parseExtraVarsContent(String filename, InputStream is) throws IOException {
+        var content = new String(is.readAllBytes(), StandardCharsets.UTF_8);
+        rejectVaultedExtraVars(filename, content);
         try {
             if (filename.toLowerCase().endsWith(".json")) {
-                var result = JacksonMapper.ofJson().readValue(is, new TypeReference<Map<String, Object>>() {
+                var result = JacksonMapper.ofJson().readValue(content, new TypeReference<Map<String, Object>>() {
                 });
                 return result != null ? result : Collections.emptyMap();
             } else {
-                var result = JacksonMapper.ofYaml().readValue(is, new TypeReference<Map<String, Object>>() {
+                var result = JacksonMapper.ofYaml().readValue(content, new TypeReference<Map<String, Object>>() {
                 });
                 return result != null ? result : Collections.emptyMap();
             }
@@ -1455,6 +1459,29 @@ public class AnsibleRunner extends AbstractExecScript implements RunnableTask<An
             throw new IllegalArgumentException("Failed to parse extra variables file '" + filename + "'" + locationDetails + ": expected a YAML or JSON mapping/dictionary.");
         } catch (Exception e) {
             throw new IllegalArgumentException("Failed to parse extra variables file '" + filename + "': expected a YAML or JSON mapping/dictionary.");
+        }
+    }
+
+    static void rejectVaultedExtraVars(String filename, String content) {
+        if (content == null || content.isBlank()) {
+            return;
+        }
+        var leading = content.startsWith("\uFEFF") ? content.substring(1) : content;
+        if (leading.stripLeading().startsWith(ANSIBLE_VAULT_HEADER)) {
+            throw new IllegalArgumentException(
+                "extraVarsFile '" + filename + "' is an Ansible Vault-encrypted file (starts with '" + ANSIBLE_VAULT_HEADER + "'). " +
+                    "Encrypted extra-vars files are not supported because the plugin cannot decrypt them. " +
+                    "Decrypt the file before use, or pass the values through runnerEnv.extraVars " +
+                    "(for example: extraVars: { db_password: \"{{ secret('DB_PASSWORD') }}\" })."
+            );
+        }
+        if (!filename.toLowerCase().endsWith(".json") && INLINE_VAULT_TAG.matcher(content).find()) {
+            throw new IllegalArgumentException(
+                "extraVarsFile '" + filename + "' contains inline Ansible Vault values (!vault), which are not supported. " +
+                    "The vault tag is dropped when the file is converted to JSON, so the ciphertext would be passed to Ansible " +
+                    "as a plain variable value. Decrypt the file before use, or pass the values through runnerEnv.extraVars " +
+                    "(for example: extraVars: { db_password: \"{{ secret('DB_PASSWORD') }}\" })."
+            );
         }
     }
 
