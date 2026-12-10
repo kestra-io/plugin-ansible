@@ -27,6 +27,7 @@ import io.kestra.core.runners.RunContextFactory;
 import io.kestra.core.serializers.JacksonMapper;
 import io.kestra.core.storages.StorageInterface;
 import io.kestra.core.utils.TestsUtils;
+import io.kestra.plugin.ansible.LogAwait;
 import io.kestra.plugin.ansible.runner.models.Inventory;
 import io.kestra.plugin.ansible.runner.models.LogsMode;
 import io.kestra.plugin.ansible.runner.models.Project;
@@ -543,7 +544,7 @@ class AnsibleRunnerTest {
         assertThat(failedTask.getState().getCurrent(), is(State.Type.FAILED));
 
         TestsUtils.awaitLogs(logs, l -> task2.getId().equals(l.getTaskRunId()), 3);
-        TestsUtils.awaitLog(logs, l -> failedTask.getId().equals(l.getTaskRunId()));
+        LogAwait.awaitLog(logs, l -> failedTask.getId().equals(l.getTaskRunId()));
         receive.blockLast();
 
         var task2Logs = logs.stream()

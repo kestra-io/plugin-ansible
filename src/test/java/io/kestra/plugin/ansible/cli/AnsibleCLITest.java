@@ -42,6 +42,7 @@ import io.kestra.core.storages.StorageInterface;
 import io.kestra.core.tenant.TenantService;
 import io.kestra.core.utils.IdUtils;
 import io.kestra.core.utils.TestsUtils;
+import io.kestra.plugin.ansible.LogAwait;
 import io.kestra.plugin.scripts.exec.scripts.models.DockerOptions;
 import io.kestra.plugin.scripts.exec.scripts.models.ScriptOutput;
 import io.kestra.plugin.scripts.runner.docker.PullPolicy;
@@ -1226,7 +1227,7 @@ class AnsibleCLITest {
             .collect(Collectors.toSet());
         assertThat(dynamicTaskRunIds, is(not(empty())));
 
-        TestsUtils.awaitLog(logs, l -> l.getTaskRunId() != null && dynamicTaskRunIds.contains(l.getTaskRunId()));
+        LogAwait.awaitLog(logs, l -> l.getTaskRunId() != null && dynamicTaskRunIds.contains(l.getTaskRunId()));
         receive.blockLast();
 
         List<LogEntry> dynamicLogs = List.copyOf(logs).stream()
@@ -1355,9 +1356,8 @@ class AnsibleCLITest {
         assertThat(states, is(not(empty())));
         assertThat(states.stream().allMatch(st -> st == State.Type.SUCCESS), is(true));
 
-        TestsUtils.awaitLog(logs, l -> l.getMessage() != null && l.getMessage().startsWith("[localhost] ignored"));
+        var warn = LogAwait.awaitLog(logs, l -> l.getMessage() != null && l.getMessage().startsWith("[localhost] ignored"));
         receive.blockLast();
-        var warn = logs.stream().filter(l -> l.getMessage() != null && l.getMessage().startsWith("[localhost] ignored")).findFirst().orElseThrow();
         assertThat(warn.getLevel(), is(Level.WARN));
         assertThat(warn.getMessage(), containsString("non-zero return code"));
     }
@@ -1395,9 +1395,8 @@ class AnsibleCLITest {
         assertThat(states, is(not(empty())));
         assertThat(states.stream().allMatch(st -> st == State.Type.SUCCESS), is(true));
 
-        TestsUtils.awaitLog(logs, l -> l.getMessage() != null && l.getMessage().startsWith("[localhost] ignored"));
+        var warn = LogAwait.awaitLog(logs, l -> l.getMessage() != null && l.getMessage().startsWith("[localhost] ignored"));
         receive.blockLast();
-        var warn = logs.stream().filter(l -> l.getMessage() != null && l.getMessage().startsWith("[localhost] ignored")).findFirst().orElseThrow();
         assertThat(warn.getLevel(), is(Level.WARN));
     }
 
@@ -2193,7 +2192,7 @@ class AnsibleCLITest {
         AnsibleCLI.AnsibleOutput runOutput = execute.run(runContext);
         assertThat(runOutput.getExitCode(), is(0));
 
-        TestsUtils.awaitLog(logs, l -> l.getMessage() != null && l.getMessage().contains("[WARNING]"));
+        LogAwait.awaitLog(logs, l -> l.getMessage() != null && l.getMessage().contains("[WARNING]"));
         receive.blockLast();
 
         List<LogEntry> snapshot = List.copyOf(logs);
@@ -2247,7 +2246,7 @@ class AnsibleCLITest {
         AnsibleCLI.AnsibleOutput runOutput = execute.run(runContext);
         assertThat(runOutput.getExitCode(), is(0));
 
-        TestsUtils.awaitLog(logs, l -> l.getMessage() != null && l.getMessage().startsWith("TASK ["));
+        LogAwait.awaitLog(logs, l -> l.getMessage() != null && l.getMessage().startsWith("TASK ["));
         receive.blockLast();
 
         List<LogEntry> snapshot = List.copyOf(logs);
@@ -2302,7 +2301,7 @@ class AnsibleCLITest {
         // ignore_errors keeps the run green
         assertThat(runOutput.getExitCode(), is(0));
 
-        TestsUtils.awaitLog(logs, l -> l.getMessage() != null && l.getMessage().startsWith("TASK ["));
+        LogAwait.awaitLog(logs, l -> l.getMessage() != null && l.getMessage().startsWith("TASK ["));
         receive.blockLast();
 
         List<LogEntry> snapshot = List.copyOf(logs);
@@ -2351,7 +2350,7 @@ class AnsibleCLITest {
         AnsibleCLI.AnsibleOutput runOutput = execute.run(runContext);
         assertThat(runOutput.getExitCode(), is(0));
 
-        TestsUtils.awaitLog(logs, l -> l.getMessage() != null && l.getMessage().startsWith("[WARNING]"));
+        LogAwait.awaitLog(logs, l -> l.getMessage() != null && l.getMessage().startsWith("[WARNING]"));
         receive.blockLast();
 
         // the echoed command carries the literal prefix too, so anchor on the start of the line
@@ -2426,7 +2425,7 @@ class AnsibleCLITest {
         // ignore_errors keeps the run green
         assertThat(runOutput.getExitCode(), is(0));
 
-        TestsUtils.awaitLog(logs, l -> l.getMessage() != null && l.getMessage().contains("outputsMode is EXPLICIT"));
+        LogAwait.awaitLog(logs, l -> l.getMessage() != null && l.getMessage().contains("outputsMode is EXPLICIT"));
         receive.blockLast();
 
         List<LogEntry> snapshot = List.copyOf(logs);
@@ -2495,7 +2494,7 @@ class AnsibleCLITest {
             output = execute.run(context);
         }
 
-        TestsUtils.awaitLog(logs, l -> l.getMessage() != null && l.getMessage().contains(awaited));
+        LogAwait.awaitLog(logs, l -> l.getMessage() != null && l.getMessage().contains(awaited));
         receive.blockLast();
 
         return new RunWithLogs(output, List.copyOf(logs).stream().map(LogEntry::getMessage).filter(Objects::nonNull).toList());
@@ -2588,7 +2587,7 @@ class AnsibleCLITest {
 
     @Test
     void run_failedLoopItem_explicitMode_logsNoStderrNorItemLines() throws Exception {
-        var run = runInlinePlaybook(failingLoopTask(""), AnsibleCLI.LogsMode.SUMMARY, AnsibleCLI.OutputsMode.EXPLICIT, "[localhost] failed");
+        var run = runInlinePlaybook(failingLoopTask(""), AnsibleCLI.LogsMode.SUMMARY, AnsibleCLI.OutputsMode.EXPLICIT, "[localhost] ignored");
 
         assertThat(run.anyContains("stderr:"), is(false));
         assertThat(run.anyContains("(item="), is(false));
