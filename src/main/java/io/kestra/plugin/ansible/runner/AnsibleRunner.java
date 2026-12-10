@@ -204,10 +204,12 @@ public class AnsibleRunner extends AbstractExecScript implements RunnableTask<An
     private static final Pattern WHITESPACE_PATTERN = Pattern.compile(".*\\s.*");
     private static final String DEFAULT_PLAYBOOK = "site.yml";
     private static final String VAULT_PASSWORD_PROMPT = "^Vault password:\\s*?$";
+    private static final String VAULT_ID_PASSWORD_PROMPT_FORMAT = "^Vault password \\(%s\\):\\s*?$";
+    private static final String REGEX_SPECIAL_CHARS = "\\^$.*+?()[]{}|";
     private static final long DEFAULT_MAX_OUTPUTS_SIZE = 10 * 1024 * 1024L; // 10MB
     private static final long DEFAULT_MAX_LOG_LINES = 10_000L;
     private static final int LOG_BATCH_SIZE = 100;
-    private static final Set<String> LEGACY_ENV_KEYS = Set.of("envVars", "passwords", "sshKey", "extraVars", "extraVarsFiles", "vaultPassword");
+    private static final Set<String> LEGACY_ENV_KEYS = Set.of("envVars", "passwords", "sshKey", "extraVars", "extraVarsFiles", "vaultPassword", "vaultIds");
 
     @Schema(
         title = "Execution Environment container image",
@@ -421,7 +423,7 @@ public class AnsibleRunner extends AbstractExecScript implements RunnableTask<An
         if (rawEnv.keySet().stream().anyMatch(LEGACY_ENV_KEYS::contains)) {
             throw new IllegalArgumentException(
                 "AnsibleRunner: 'env' is now a map of container environment variables and the nested options were renamed 'runnerEnv'; "
-                    + "move envVars, passwords, sshKey, extraVars, extraVarsFiles and vaultPassword under 'runnerEnv'"
+                    + "move envVars, passwords, sshKey, extraVars, extraVarsFiles, vaultPassword and vaultIds under 'runnerEnv'"
             );
         }
     }
@@ -465,8 +467,9 @@ public class AnsibleRunner extends AbstractExecScript implements RunnableTask<An
             resolveInventory(runContext, workingDir, projectDir, inventoryDir);
 
             var rVaultPassword = renderVaultPassword(runContext);
-            var rPasswords = renderPasswords(runContext, rVaultPassword);
-            var mergedExtraVars = populateEnvDir(runContext, envDir, rPasswords, rVaultPassword != null);
+            var rVaultIds = renderVaultIds(runContext);
+            var rPasswords = renderPasswords(runContext, rVaultPassword, rVaultIds);
+            var mergedExtraVars = populateEnvDir(runContext, envDir, rPasswords, rVaultPassword != null, rVaultIds.keySet().stream().sorted().toList());
 
             var ident = IdUtils.create();
             var rImage = runContext.render(this.containerImage).as(String.class).orElse(DEFAULT_CONTAINER_IMAGE);
@@ -1170,7 +1173,7 @@ public class AnsibleRunner extends AbstractExecScript implements RunnableTask<An
         }
     }
 
-    private Map<String, String> renderPasswords(RunContext runContext, String rVaultPassword) throws IllegalVariableEvaluationException {
+    private Map<String, String> renderPasswords(RunContext runContext, String rVaultPassword, Map<String, String> rVaultIds) throws IllegalVariableEvaluationException {
         var rPasswords = new HashMap<String, String>();
         if (this.runnerEnv != null && this.runnerEnv.getPasswords() != null) {
             var rConfigured = runContext.render(this.runnerEnv.getPasswords()).asMap(String.class, String.class);
@@ -1180,6 +1183,11 @@ public class AnsibleRunner extends AbstractExecScript implements RunnableTask<An
         }
         if (rVaultPassword != null) {
             rPasswords.put(VAULT_PASSWORD_PROMPT, rVaultPassword);
+        }
+        if (rVaultIds != null) {
+            for (var entry : rVaultIds.entrySet()) {
+                rPasswords.put(vaultIdPasswordPrompt(entry.getKey()), entry.getValue());
+            }
         }
         return Map.copyOf(rPasswords);
     }
@@ -1197,10 +1205,69 @@ public class AnsibleRunner extends AbstractExecScript implements RunnableTask<An
         return rVaultPassword;
     }
 
-    private Map<String, Object> populateEnvDir(RunContext runContext, Path envDir, Map<String, String> rPasswords, boolean askVaultPass) throws Exception {
+    private Map<String, String> renderVaultIds(RunContext runContext) throws IllegalVariableEvaluationException {
+        if (this.runnerEnv == null || this.runnerEnv.getVaultIds() == null) {
+            return Map.of();
+        }
+        var rConfigured = runContext.render(this.runnerEnv.getVaultIds()).asMap(String.class, String.class);
+        if (rConfigured == null || rConfigured.isEmpty()) {
+            return Map.of();
+        }
+        var rVaultIds = new LinkedHashMap<String, String>();
+        for (var entry : rConfigured.entrySet()) {
+            var label = entry.getKey();
+            validateVaultIdLabel(label);
+            var password = entry.getValue();
+            if (password == null || password.isBlank()) {
+                throw new IllegalArgumentException(
+                    "runnerEnv.vaultIds['%s'] rendered to an empty value. Check that the secret it references exists and is not empty, or remove that vault ID.".formatted(label)
+                );
+            }
+            rVaultIds.put(label, password);
+        }
+        return rVaultIds;
+    }
+
+    private void validateVaultIdLabel(String label) {
+        if (label == null || label.isBlank()) {
+            throw new IllegalArgumentException(
+                "runnerEnv.vaultIds contains a blank vault ID label. Use a non-empty label such as 'dev' or 'prod'."
+            );
+        }
+        if (label.startsWith("-") || label.indexOf('@') >= 0 || label.chars().anyMatch(Character::isWhitespace)) {
+            throw new IllegalArgumentException(
+                "runnerEnv.vaultIds label '%s' is invalid: a vault ID label cannot start with '-', contain '@', or contain whitespace.".formatted(label)
+            );
+        }
+    }
+
+    private String vaultIdPasswordPrompt(String label) {
+        return VAULT_ID_PASSWORD_PROMPT_FORMAT.formatted(escapeRegex(label));
+    }
+
+    // ansible-runner matches passwords with Python's re, which rejects Java's \Q...\E; escape the metacharacters instead.
+    private String escapeRegex(String value) {
+        var escaped = new StringBuilder(value.length() * 2);
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (REGEX_SPECIAL_CHARS.indexOf(c) >= 0) {
+                escaped.append('\\');
+            }
+            escaped.append(c);
+        }
+        return escaped.toString();
+    }
+
+    private Map<String, Object> populateEnvDir(RunContext runContext, Path envDir, Map<String, String> rPasswords, boolean askVaultPass, List<String> vaultIdLabels) throws Exception {
         var cmdArgs = new ArrayList<String>();
         if (askVaultPass) {
             cmdArgs.add("--ask-vault-pass");
+        }
+        if (vaultIdLabels != null) {
+            for (var label : vaultIdLabels) {
+                cmdArgs.add("--vault-id");
+                cmdArgs.add(label + "@prompt");
+            }
         }
         if (Boolean.TRUE.equals(runContext.render(this.checkMode).as(Boolean.class).orElse(false))) {
             cmdArgs.add("--check");
