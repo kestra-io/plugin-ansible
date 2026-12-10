@@ -56,7 +56,7 @@ public class RunnerEnv {
             When set, `--ask-vault-pass` is added to the ansible-runner command line and the Vault prompt is answered
             through `/runner/env/passwords`, so the value never appears on the command line and is masked like `passwords`.
             It takes precedence over a `passwords` entry for the same `^Vault password:\\s*?$` prompt.
-            Only the default vault ID is supported; labelled vaults (`--vault-id`) are not.
+            This covers the default (unlabelled) vault; set `vaultIds` for labelled vaults (`--vault-id`).
             Set `timeout` or `idleTimeout` on the task for Vault runs: ansible-runner waits on an unanswered prompt until the job timeout."""
     )
     @PluginProperty(group = "connection", secret = true)
