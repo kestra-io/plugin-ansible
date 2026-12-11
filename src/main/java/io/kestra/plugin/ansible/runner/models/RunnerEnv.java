@@ -56,10 +56,27 @@ public class RunnerEnv {
             When set, `--ask-vault-pass` is added to the ansible-runner command line and the Vault prompt is answered
             through `/runner/env/passwords`, so the value never appears on the command line and is masked like `passwords`.
             It takes precedence over a `passwords` entry for the same `^Vault password:\\s*?$` prompt.
-            Only the default vault ID is supported; labelled vaults (`--vault-id`) are not.
+            This covers the default (unlabelled) vault; set `vaultIds` for labelled vaults (`--vault-id`).
             Set `timeout` or `idleTimeout` on the task for Vault runs: ansible-runner waits on an unanswered prompt until the job timeout."""
     )
     @PluginProperty(group = "connection", secret = true)
     @ToString.Exclude
     private Property<String> vaultPassword;
+
+    @Schema(
+        title = "Ansible Vault passwords for labelled vaults",
+        description = """
+            Map of vault ID label to password, for repositories that keep separate vaults per environment or team
+            (`dev`, `prod`, ...) and encrypt with `--vault-id`.
+            For each label, `--vault-id <label>@prompt` is added to the ansible-runner command line and the
+            `Vault password (<label>):` prompt is answered through `/runner/env/passwords`, so the password never
+            appears on the command line and is masked like `passwords`.
+            Labels are validated: they cannot be blank, start with `-`, contain `@`, or contain whitespace.
+            A password that renders blank fails before the run and names the label.
+            It can be combined with `vaultPassword`, which keeps covering the default (unlabelled) vault.
+            Set `timeout` or `idleTimeout` on the task for Vault runs: ansible-runner waits on an unanswered prompt until the job timeout."""
+    )
+    @PluginProperty(group = "connection", secret = true)
+    @ToString.Exclude
+    private Property<Map<String, String>> vaultIds;
 }
