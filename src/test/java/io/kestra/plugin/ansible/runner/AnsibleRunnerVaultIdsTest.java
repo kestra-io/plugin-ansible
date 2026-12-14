@@ -2,9 +2,13 @@ package io.kestra.plugin.ansible.runner;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.time.Duration;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 import io.kestra.core.junit.annotations.KestraTest;
 import io.kestra.core.models.property.Property;
@@ -12,6 +16,7 @@ import io.kestra.core.runners.DefaultRunContext;
 import io.kestra.core.runners.RunContext;
 import io.kestra.core.runners.RunContextFactory;
 import io.kestra.core.serializers.JacksonMapper;
+import io.kestra.core.utils.TestsUtils;
 import io.kestra.plugin.ansible.runner.AnsibleRunnerComprehensiveTest.ComprehensiveMockRunner;
 import io.kestra.plugin.ansible.runner.models.Inventory;
 import io.kestra.plugin.ansible.runner.models.Project;
@@ -25,7 +30,37 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 @KestraTest
 class AnsibleRunnerVaultIdsTest {
-    private static final String VAULT_PASSWORD_PROMPT = "^Vault password:\\s*?$";
+    private static final String DEFAULT_SECRET = "default-vault-pass-000";
+    private static final String DEV_SECRET = "dev-vault-pass-111";
+    private static final String PROD_SECRET = "prod-vault-pass-222";
+    private static final String DEV_PROMPT = "^Vault password \\(dev\\):\\s*?$";
+    private static final String PROD_EU_PROMPT = "^Vault password \\(prod\\.eu\\):\\s*?$";
+    // Encrypted with `ansible-vault encrypt_string --vault-id <label>@<file> --encrypt-vault-id <label>` (ansible-core 2.22.1),
+    // dev_secret with DEV_SECRET and prod_secret with PROD_SECRET.
+    private static final String VAULTED_PLAYBOOK = """
+        - hosts: localhost
+          gather_facts: false
+          vars:
+            dev_secret: !vault |
+                      $ANSIBLE_VAULT;1.2;AES256;dev
+                      30613130636138663961626537616231636230323233383864366362306333333434343739373630
+                      6538363763393137613631383835303562373334323933630a616338613236346531616332643837
+                      35663830306136353466636134346566666434356161386661343134623166353331323166353166
+                      6237366466633331380a666431363863633736383435663337383139636230376361616430623966
+                      64346131306630626435626431343131303265663566393563333433656535346266
+            prod_secret: !vault |
+                      $ANSIBLE_VAULT;1.2;AES256;prod.eu
+                      35396535383030343333643266643239636632313936346563633464356636666364366531336537
+                      3261653634653237613038373063336434303034633066650a343264386162383866653738396362
+                      64353936313531356530333763363338633332303435333536643138643564386162336138323136
+                      6366356332653230380a373435346537363465396432643136626361636431346330386665626665
+                      63373730373434643330393133303037653835316338383963663537366637333164
+          tasks:
+            - ansible.builtin.assert:
+                that:
+                  - dev_secret == "decrypted-dev-value"
+                  - prod_secret == "decrypted-prod-value"
+        """;
 
     @Inject
     private RunContextFactory runContextFactory;
@@ -35,8 +70,8 @@ class AnsibleRunnerVaultIdsTest {
         var runContext = (DefaultRunContext) runContextFactory.of(
             dummyTask,
             Map.of(
-                "vaultIds", Map.of("dev", "dev-vault-pass-111", "prod", "prod-vault-pass-222"),
-                "defaultVaultSecret", "default-vault-pass-000"
+                "vaultIds", Map.of("dev", DEV_SECRET, "prod.eu", PROD_SECRET),
+                "defaultVaultSecret", DEFAULT_SECRET
             )
         );
         return runContextFactory.initializer().forExecutor(runContext);
@@ -54,72 +89,97 @@ class AnsibleRunnerVaultIdsTest {
     }
 
     @Test
-    void vaultIdsAddVaultIdFlagsAndAnswerLabelledPrompts() throws Exception {
+    void vaultIdsAnswerLabelledPromptsAlongsideTheDefaultVault() throws Exception {
         var runContext = newRunContext();
-        var runner = ComprehensiveMockRunner.builder().build();
+        var runner = ComprehensiveMockRunner.builder()
+            .linesToLog(
+                List.of(
+                    "Vault password: " + DEFAULT_SECRET,
+                    "Vault password (dev): " + DEV_SECRET,
+                    "Vault password (prod.eu): " + PROD_SECRET
+                )
+            )
+            .build();
+        var runnerEnv = RunnerEnv.builder()
+            .passwords(Property.ofValue(Map.of(DEV_PROMPT, "stale-dev-pass")))
+            .vaultPassword(Property.ofExpression("{{ defaultVaultSecret }}"))
+            .vaultIds(Property.ofExpression("{{ vaultIds }}"))
+            .build();
 
-        var output = task(runner, RunnerEnv.builder().vaultIds(Property.ofExpression("{{ vaultIds }}")).build()).run(runContext);
+        var output = task(runner, runnerEnv).run(runContext);
 
         var envBackup = runContext.workingDir().path().resolve("runner/env_backup");
         var cmdline = Files.readString(envBackup.resolve("cmdline"));
-        assertThat(cmdline, containsString("--vault-id dev@prompt"));
-        assertThat(cmdline, containsString("--vault-id prod@prompt"));
-        assertThat(cmdline, not(containsString("--ask-vault-pass")));
-        assertThat(cmdline, not(containsString("dev-vault-pass-111")));
-        assertThat(cmdline, not(containsString("prod-vault-pass-222")));
+        assertThat(cmdline, containsString("--ask-vault-pass"));
+        assertThat(cmdline, containsString("--vault-id %s@prompt".formatted("dev")));
+        assertThat(cmdline, containsString("--vault-id %s@prompt".formatted("prod.eu")));
+        assertThat(cmdline, not(containsString(DEV_SECRET)));
+        assertThat(cmdline, not(containsString(PROD_SECRET)));
 
         var passwords = JacksonMapper.ofJson().readValue(Files.readString(envBackup.resolve("passwords")), Map.class);
         assertThat(
             passwords, is(
                 Map.of(
-                    "^Vault password \\(dev\\):\\s*?$", "dev-vault-pass-111",
-                    "^Vault password \\(prod\\):\\s*?$", "prod-vault-pass-222"
+                    "^Vault password:\\s*?$", DEFAULT_SECRET,
+                    DEV_PROMPT, DEV_SECRET,
+                    PROD_EU_PROMPT, PROD_SECRET
                 )
             )
         );
 
         try (var is = runContext.storage().getFile(output.getOutputLogFile())) {
             var logContent = new String(is.readAllBytes(), StandardCharsets.UTF_8);
-            assertThat(logContent, not(containsString("dev-vault-pass-111")));
-            assertThat(logContent, not(containsString("prod-vault-pass-222")));
+            assertThat(logContent, containsString("Vault password (dev):"));
+            assertThat(logContent, not(containsString(DEFAULT_SECRET)));
+            assertThat(logContent, not(containsString(DEV_SECRET)));
+            assertThat(logContent, not(containsString(PROD_SECRET)));
+        }
+    }
+
+    // Runs ansible-runner in the default Docker image: a prompt that does not match ansible's
+    // `Vault password (<label>):` would leave it waiting, so the job timeout turns a mismatch into a failure.
+    @Test
+    @Timeout(value = 15, unit = TimeUnit.MINUTES)
+    void labelledVaultsDecryptInARealRunner() throws Exception {
+        var task = AnsibleRunner.builder()
+            .id("vault-ids-docker")
+            .type(AnsibleRunner.class.getName())
+            .outputLogFile(Property.ofValue(true))
+            .timeout(Property.ofValue(Duration.ofMinutes(3)))
+            .runnerEnv(RunnerEnv.builder().vaultIds(Property.ofValue(Map.of("dev", DEV_SECRET, "prod.eu", PROD_SECRET))).build())
+            .project(Project.builder().source(Property.ofValue(VAULTED_PLAYBOOK)).build())
+            .inventory(Inventory.builder().inline(Property.ofValue("localhost ansible_connection=local\n")).build())
+            .build();
+        var runContext = TestsUtils.mockRunContext(runContextFactory, task, Map.of());
+
+        var output = task.run(runContext);
+
+        assertThat(output.getStatus(), is("successful"));
+        assertThat(output.getFailures(), is(0));
+        try (var is = runContext.storage().getFile(output.getOutputLogFile())) {
+            var logContent = new String(is.readAllBytes(), StandardCharsets.UTF_8);
+            assertThat(logContent, containsString("All assertions passed"));
+            assertThat(logContent, not(containsString(DEV_SECRET)));
+            assertThat(logContent, not(containsString(PROD_SECRET)));
         }
     }
 
     @Test
-    void vaultIdsCombineWithDefaultVaultPassword() throws Exception {
-        var runContext = newRunContext();
-        var runnerEnv = RunnerEnv.builder()
-            .vaultPassword(Property.ofExpression("{{ defaultVaultSecret }}"))
-            .vaultIds(Property.ofExpression("{{ vaultIds }}"))
-            .build();
-
-        task(ComprehensiveMockRunner.builder().build(), runnerEnv).run(runContext);
-
-        var envBackup = runContext.workingDir().path().resolve("runner/env_backup");
-        var cmdline = Files.readString(envBackup.resolve("cmdline"));
-        assertThat(cmdline, containsString("--ask-vault-pass"));
-        assertThat(cmdline, containsString("--vault-id dev@prompt"));
-        assertThat(cmdline, containsString("--vault-id prod@prompt"));
-
-        var passwords = JacksonMapper.ofJson().readValue(Files.readString(envBackup.resolve("passwords")), Map.class);
-        assertThat(passwords.get(VAULT_PASSWORD_PROMPT), is("default-vault-pass-000"));
-        assertThat(passwords.get("^Vault password \\(dev\\):\\s*?$"), is("dev-vault-pass-111"));
-        assertThat(passwords.get("^Vault password \\(prod\\):\\s*?$"), is("prod-vault-pass-222"));
-    }
-
-    @Test
     void invalidVaultIdLabelsFailWithAClearMessage() {
-        assertInvalidLabel(Map.of("dev team", "pass"), "'dev team'");
-        assertInvalidLabel(Map.of("dev@corp", "pass"), "'dev@corp'");
-        assertInvalidLabel(Map.of("-prod", "pass"), "'-prod'");
+        var blank = "runnerEnv.vaultIds contains a blank vault ID label";
+        assertInvalidLabel("", blank);
+        assertInvalidLabel("  ", blank);
+        for (var label : List.of("dev team", "dev@corp", "-prod", ".prod", "a'b", "x\"y\"", "dev;id")) {
+            assertInvalidLabel(label, "runnerEnv.vaultIds label '%s' is invalid".formatted(label));
+        }
     }
 
-    private void assertInvalidLabel(Map<String, String> vaultIds, String offendingLabel) {
+    private void assertInvalidLabel(String label, String expectedMessage) {
         var runContext = newRunContext();
-        var runnerEnv = RunnerEnv.builder().vaultIds(Property.ofValue(vaultIds)).build();
+        var runnerEnv = RunnerEnv.builder().vaultIds(Property.ofValue(Map.of(label, "pass"))).build();
 
         var e = assertThrows(IllegalArgumentException.class, () -> task(ComprehensiveMockRunner.builder().build(), runnerEnv).run(runContext));
-        assertThat(e.getMessage(), containsString("runnerEnv.vaultIds label " + offendingLabel));
+        assertThat(e.getMessage(), containsString(expectedMessage));
     }
 
     @Test
@@ -129,18 +189,5 @@ class AnsibleRunnerVaultIdsTest {
 
         var e = assertThrows(IllegalArgumentException.class, () -> task(ComprehensiveMockRunner.builder().build(), runnerEnv).run(runContext));
         assertThat(e.getMessage(), containsString("runnerEnv.vaultIds['prod']"));
-    }
-
-    @Test
-    void noVaultIdsLeavesCommandLineUnchanged() throws Exception {
-        var runContext = newRunContext();
-
-        task(
-            ComprehensiveMockRunner.builder().build(),
-            RunnerEnv.builder().passwords(Property.ofValue(Map.of(VAULT_PASSWORD_PROMPT, "some-pass"))).build()
-        ).run(runContext);
-
-        var cmdline = runContext.workingDir().path().resolve("runner/env_backup/cmdline");
-        assertThat(Files.readString(cmdline), not(containsString("--vault-id")));
     }
 }

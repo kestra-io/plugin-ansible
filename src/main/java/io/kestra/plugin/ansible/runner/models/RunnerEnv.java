@@ -71,7 +71,8 @@ public class RunnerEnv {
             For each label, `--vault-id <label>@prompt` is added to the ansible-runner command line and the
             `Vault password (<label>):` prompt is answered through `/runner/env/passwords`, so the password never
             appears on the command line and is masked like `passwords`.
-            Labels are validated: they cannot be blank, start with `-`, contain `@`, or contain whitespace.
+            It takes precedence over a `passwords` entry for the same `Vault password (<label>):` prompt.
+            Labels may contain only letters, digits, `_`, `.` and `-`, and cannot start with `.` or `-`.
             A password that renders blank fails before the run and names the label.
             It can be combined with `vaultPassword`, which keeps covering the default (unlabelled) vault.
             Set `timeout` or `idleTimeout` on the task for Vault runs: ansible-runner waits on an unanswered prompt until the job timeout."""
