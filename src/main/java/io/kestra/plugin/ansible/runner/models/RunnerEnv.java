@@ -23,7 +23,7 @@ public class RunnerEnv {
 
     @Schema(
         title = "Files containing extra variables to be loaded into /runner/env/extravars",
-        description = "List of file URIs or paths (supports JSON and YAML, e.g. `kestra:///...`, `nsfile://company.network/...`, or relative workspace paths). Files are loaded and merged in sequence, with values from later files and inline `extraVars` overriding earlier keys."
+        description = "List of file URIs or paths (supports JSON and YAML, e.g. `kestra:///...`, `nsfile://company.network/...`, or relative workspace paths). Files are loaded and merged in sequence, with values from later files and inline `extraVars` overriding earlier keys. Ansible Vault content is not supported: files encrypted as a whole (`$ANSIBLE_VAULT` header) or containing inline `!vault` values are rejected with an explicit error, because the ciphertext would otherwise be passed to Ansible as plain values. Decrypt the file first, or pass secrets through `extraVars`."
     )
     private Property<List<String>> extraVarsFiles;
 
