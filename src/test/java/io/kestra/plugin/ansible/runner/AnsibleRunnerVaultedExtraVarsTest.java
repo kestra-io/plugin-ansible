@@ -111,4 +111,89 @@ class AnsibleRunnerVaultedExtraVarsTest {
     void jsonValueThatMentionsVaultIsNotRejected() {
         AnsibleRunner.rejectVaultedExtraVars("plain.json", "{\"note\":\"key: !vault\"}");
     }
+
+    private IllegalArgumentException assertRejected(String yaml) throws Exception {
+        var runContext = newRunContext();
+        Files.writeString(runContext.workingDir().path().resolve("secrets.yml"), yaml);
+
+        var e = assertThrows(IllegalArgumentException.class, () -> task(List.of("secrets.yml")).run(runContext));
+
+        assertAll(
+            () -> assertThat(e.getMessage(), containsString("secrets.yml")),
+            () -> assertThat(e.getMessage(), containsString("inline Ansible Vault values (!vault)")),
+            () -> assertThat(e.getMessage(), containsString("runnerEnv.extraVars")),
+            () -> assertThat(e.getMessage(), not(containsString(CIPHERTEXT)))
+        );
+        return e;
+    }
+
+    @Test
+    void inlineVaultOnNextLineIsRejected() throws Exception {
+        var e = assertRejected("db_password:\n  !vault |\n    $ANSIBLE_VAULT;1.1;AES256\n    " + CIPHERTEXT + "\n");
+        assertThat(e.getMessage(), containsString("'secrets.yml' (line 2)"));
+    }
+
+    @Test
+    void inlineVaultInListItemOnNextLineIsRejected() throws Exception {
+        assertRejected("passwords:\n  -\n    !vault |\n      $ANSIBLE_VAULT;1.1;AES256\n      " + CIPHERTEXT + "\n");
+    }
+
+    @Test
+    void inlineVaultAfterAnchorIsRejected() throws Exception {
+        assertRejected("db_password: &pw !vault |\n  $ANSIBLE_VAULT;1.1;AES256\n  " + CIPHERTEXT + "\n");
+    }
+
+    @Test
+    void inlineVaultInFlowSequenceIsRejected() throws Exception {
+        assertRejected("passwords: [!vault \"$ANSIBLE_VAULT;1.1;AES256\\n" + CIPHERTEXT + "\"]\n");
+    }
+
+    @Test
+    void inlineVaultInFlowMappingIsRejected() throws Exception {
+        assertRejected("secrets: {db_password: !vault \"$ANSIBLE_VAULT;1.1;AES256\\n" + CIPHERTEXT + "\"}\n");
+    }
+
+    @Test
+    void verbatimVaultTagIsRejected() throws Exception {
+        assertRejected("db_password: !<!vault> |\n  $ANSIBLE_VAULT;1.1;AES256\n  " + CIPHERTEXT + "\n");
+    }
+
+    @Test
+    void deprecatedVaultEncryptedTagIsRejected() throws Exception {
+        assertRejected("db_password: !vault-encrypted |\n  $ANSIBLE_VAULT;1.1;AES256\n  " + CIPHERTEXT + "\n");
+    }
+
+    @Test
+    void yamlCommentMentioningVaultIsNotRejected() throws Exception {
+        var runContext = newRunContext();
+        Files.writeString(runContext.workingDir().path().resolve("commented.yml"), "# values may use !vault\ndb_user: admin\n");
+
+        task(List.of("commented.yml"), false).run(runContext);
+
+        var extravars = runContext.workingDir().path().resolve("runner/env_backup/extravars");
+        assertThat(Files.readString(extravars), containsString("\"db_user\":\"admin\""));
+    }
+
+    @Test
+    void quotedValueMentioningVaultTagIsNotRejected() {
+        AnsibleRunner.rejectVaultedExtraVars("quoted.yml", "note: \"key: !vault x\"\n");
+    }
+
+    @Test
+    void customTagStartingWithVaultIsNotRejected() {
+        AnsibleRunner.rejectVaultedExtraVars("custom.yml", "note: !vaultish value\n");
+    }
+
+    @Test
+    void invalidYamlReportsParseErrorNotVaultError() throws Exception {
+        var runContext = newRunContext();
+        Files.writeString(runContext.workingDir().path().resolve("broken.yml"), "a: [1, 2\n");
+
+        var e = assertThrows(IllegalArgumentException.class, () -> task(List.of("broken.yml")).run(runContext));
+
+        assertAll(
+            () -> assertThat(e.getMessage(), containsString("Failed to parse extra variables file")),
+            () -> assertThat(e.getMessage(), not(containsString("Vault")))
+        );
+    }
 }

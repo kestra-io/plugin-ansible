@@ -205,7 +205,8 @@ public class AnsibleRunner extends AbstractExecScript implements RunnableTask<An
     private static final String DEFAULT_PLAYBOOK = "site.yml";
     private static final String VAULT_PASSWORD_PROMPT = "^Vault password:\\s*?$";
     private static final String ANSIBLE_VAULT_HEADER = "$ANSIBLE_VAULT";
-    private static final Pattern INLINE_VAULT_TAG = Pattern.compile("(?::|-)[ \\t]+!vault\\b");
+    // Ansible's YAML constructor registers both tags; "vault-encrypted" is the deprecated alias.
+    private static final Set<String> VAULT_TAGS = Set.of("vault", "vault-encrypted");
     private static final long DEFAULT_MAX_OUTPUTS_SIZE = 10 * 1024 * 1024L; // 10MB
     private static final long DEFAULT_MAX_LOG_LINES = 10_000L;
     private static final int LOG_BATCH_SIZE = 100;
@@ -1462,6 +1463,23 @@ public class AnsibleRunner extends AbstractExecScript implements RunnableTask<An
         }
     }
 
+    // Reads tags from the YAML parser (not the text) so every layout is caught and mentions in comments or strings are not.
+    // Returns -1 when no vault tag is found or the file cannot be parsed: the loader then reports the parse error.
+    private static int findVaultTagLine(String content) {
+        try (var parser = JacksonMapper.ofYaml().getFactory().createParser(content)) {
+            while (parser.nextToken() != null) {
+                var tag = parser.getTypeId();
+                // Set.of(...).contains(null) throws, and most tokens carry no tag.
+                if (tag != null && VAULT_TAGS.contains(tag)) {
+                    return parser.currentTokenLocation().getLineNr();
+                }
+            }
+        } catch (IOException | RuntimeException e) {
+            // handled by the caller's readValue
+        }
+        return -1;
+    }
+
     static void rejectVaultedExtraVars(String filename, String content) {
         if (content == null || content.isBlank()) {
             return;
@@ -1475,9 +1493,10 @@ public class AnsibleRunner extends AbstractExecScript implements RunnableTask<An
                     "(for example: extraVars: { db_password: \"{{ secret('DB_PASSWORD') }}\" })."
             );
         }
-        if (!filename.toLowerCase().endsWith(".json") && INLINE_VAULT_TAG.matcher(content).find()) {
+        var vaultLine = filename.toLowerCase().endsWith(".json") ? -1 : findVaultTagLine(content);
+        if (vaultLine > 0) {
             throw new IllegalArgumentException(
-                "extraVarsFile '" + filename + "' contains inline Ansible Vault values (!vault), which are not supported. " +
+                "extraVarsFile '" + filename + "' (line " + vaultLine + ") contains inline Ansible Vault values (!vault), which are not supported. " +
                     "The vault tag is dropped when the file is converted to JSON, so the ciphertext would be passed to Ansible " +
                     "as a plain variable value. Decrypt the file before use, or pass the values through runnerEnv.extraVars " +
                     "(for example: extraVars: { db_password: \"{{ secret('DB_PASSWORD') }}\" })."
