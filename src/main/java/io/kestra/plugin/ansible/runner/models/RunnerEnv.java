@@ -80,4 +80,23 @@ public class RunnerEnv {
     @PluginProperty(group = "connection", secret = true)
     @ToString.Exclude
     private Property<Map<String, String>> vaultIds;
+
+    @Schema(
+        title = "Ansible Vault password file or vault client script",
+        description = """
+            File holding the password for the default (unlabelled) vault, or an executable vault client script that prints it,
+            e.g. one that fetches it from a secret manager. Accepts the same references as `extraVarsFiles`:
+            a working directory path, `nsfile://` or `kestra://`.
+            The file is copied to `/runner/env/vault_password` and `--vault-password-file` is added to the ansible-runner command line.
+            A file whose first line starts with `#!` is treated as a script and made executable. Any other file is read as a
+            plain password and is not executable, because Ansible runs a password file that has the executable bit.
+            The copy is readable only by its owner (0600, or 0700 for a script), like `sshKey`, so the container must run as
+            the worker's user or as root (the default image runs as root). It is deleted after the run.
+            A plain password is masked like `passwords`. The output of a script cannot be masked, because it is only known
+            inside the container.
+            It cannot be combined with `vaultPassword`, since Ansible rejects `--ask-vault-pass` with `--vault-password-file`.
+            It can be combined with `vaultIds` for labelled vaults."""
+    )
+    @PluginProperty(group = "connection")
+    private Property<String> vaultPasswordFile;
 }
