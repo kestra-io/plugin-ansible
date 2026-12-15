@@ -1463,8 +1463,6 @@ public class AnsibleRunner extends AbstractExecScript implements RunnableTask<An
         }
     }
 
-    // Reads tags from the YAML parser (not the text) so every layout is caught and mentions in comments or strings are not.
-    // Returns -1 when no vault tag is found or the file cannot be parsed: the loader then reports the parse error.
     private static int findVaultTagLine(String content) {
         try (var parser = JacksonMapper.ofYaml().getFactory().createParser(content)) {
             while (parser.nextToken() != null) {
@@ -1475,7 +1473,7 @@ public class AnsibleRunner extends AbstractExecScript implements RunnableTask<An
                 }
             }
         } catch (IOException | RuntimeException e) {
-            // handled by the caller's readValue
+            // unparseable: the loader reports the parse error
         }
         return -1;
     }
