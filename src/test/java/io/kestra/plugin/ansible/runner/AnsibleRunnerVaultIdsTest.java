@@ -16,6 +16,7 @@ import io.kestra.core.runners.DefaultRunContext;
 import io.kestra.core.runners.RunContext;
 import io.kestra.core.runners.RunContextFactory;
 import io.kestra.core.serializers.JacksonMapper;
+import io.kestra.core.utils.IdUtils;
 import io.kestra.core.utils.TestsUtils;
 import io.kestra.plugin.ansible.runner.AnsibleRunnerComprehensiveTest.ComprehensiveMockRunner;
 import io.kestra.plugin.ansible.runner.models.Inventory;
@@ -35,12 +36,18 @@ class AnsibleRunnerVaultIdsTest {
     private static final String PROD_SECRET = "prod-vault-pass-222";
     private static final String DEV_PROMPT = "^Vault password \\(dev\\):\\s*?$";
     private static final String PROD_EU_PROMPT = "^Vault password \\(prod\\.eu\\):\\s*?$";
-    // Encrypted with `ansible-vault encrypt_string --vault-id <label>@<file> --encrypt-vault-id <label>` (ansible-core 2.22.1),
-    // dev_secret with DEV_SECRET and prod_secret with PROD_SECRET.
+    // ansible-vault 2.22.1 ciphertexts of DEFAULT_SECRET, DEV_SECRET (dev) and PROD_SECRET (prod.eu)
     private static final String VAULTED_PLAYBOOK = """
         - hosts: localhost
           gather_facts: false
           vars:
+            default_secret: !vault |
+                      $ANSIBLE_VAULT;1.1;AES256
+                      35306536643131373335393937363861383736326663383734623763353134366464633563396534
+                      3062633965373762316164333361313065646233363933310a376164363266373665386531643766
+                      39396336336635343637356164366635653039336635336130393436373337613965323336393830
+                      6661663136306334370a663535303766663834623466656634393963386335626665616535356431
+                      39653333386536623532333463313030333964343038613832633465333933313531
             dev_secret: !vault |
                       $ANSIBLE_VAULT;1.2;AES256;dev
                       30613130636138663961626537616231636230323233383864366362306333333434343739373630
@@ -58,6 +65,7 @@ class AnsibleRunnerVaultIdsTest {
           tasks:
             - ansible.builtin.assert:
                 that:
+                  - default_secret == "decrypted-default-value"
                   - dev_secret == "decrypted-dev-value"
                   - prod_secret == "decrypted-prod-value"
         """;
@@ -66,7 +74,7 @@ class AnsibleRunnerVaultIdsTest {
     private RunContextFactory runContextFactory;
 
     private RunContext newRunContext() {
-        var dummyTask = AnsibleRunner.builder().id("vault-ids-" + System.nanoTime()).type(AnsibleRunner.class.getName()).build();
+        var dummyTask = AnsibleRunner.builder().id(IdUtils.create()).type(AnsibleRunner.class.getName()).build();
         var runContext = (DefaultRunContext) runContextFactory.of(
             dummyTask,
             Map.of(
@@ -94,9 +102,9 @@ class AnsibleRunnerVaultIdsTest {
         var runner = ComprehensiveMockRunner.builder()
             .linesToLog(
                 List.of(
-                    "Vault password: " + DEFAULT_SECRET,
-                    "Vault password (dev): " + DEV_SECRET,
-                    "Vault password (prod.eu): " + PROD_SECRET
+                    "Vault password: %s".formatted(DEFAULT_SECRET),
+                    "Vault password (dev): %s".formatted(DEV_SECRET),
+                    "Vault password (prod.eu): %s".formatted(PROD_SECRET)
                 )
             )
             .build();
@@ -136,17 +144,21 @@ class AnsibleRunnerVaultIdsTest {
         }
     }
 
-    // Runs ansible-runner in the default Docker image: a prompt that does not match ansible's
-    // `Vault password (<label>):` would leave it waiting, so the job timeout turns a mismatch into a failure.
+    // Real ansible-runner in the default image, a prompt mismatch hangs until the task timeout
     @Test
     @Timeout(value = 15, unit = TimeUnit.MINUTES)
-    void labelledVaultsDecryptInARealRunner() throws Exception {
+    void defaultAndLabelledVaultsDecryptInARealRunner() throws Exception {
         var task = AnsibleRunner.builder()
-            .id("vault-ids-docker")
+            .id(IdUtils.create())
             .type(AnsibleRunner.class.getName())
             .outputLogFile(Property.ofValue(true))
             .timeout(Property.ofValue(Duration.ofMinutes(3)))
-            .runnerEnv(RunnerEnv.builder().vaultIds(Property.ofValue(Map.of("dev", DEV_SECRET, "prod.eu", PROD_SECRET))).build())
+            .runnerEnv(
+                RunnerEnv.builder()
+                    .vaultPassword(Property.ofValue(DEFAULT_SECRET))
+                    .vaultIds(Property.ofValue(Map.of("dev", DEV_SECRET, "prod.eu", PROD_SECRET)))
+                    .build()
+            )
             .project(Project.builder().source(Property.ofValue(VAULTED_PLAYBOOK)).build())
             .inventory(Inventory.builder().inline(Property.ofValue("localhost ansible_connection=local\n")).build())
             .build();
@@ -159,6 +171,7 @@ class AnsibleRunnerVaultIdsTest {
         try (var is = runContext.storage().getFile(output.getOutputLogFile())) {
             var logContent = new String(is.readAllBytes(), StandardCharsets.UTF_8);
             assertThat(logContent, containsString("All assertions passed"));
+            assertThat(logContent, not(containsString(DEFAULT_SECRET)));
             assertThat(logContent, not(containsString(DEV_SECRET)));
             assertThat(logContent, not(containsString(PROD_SECRET)));
         }

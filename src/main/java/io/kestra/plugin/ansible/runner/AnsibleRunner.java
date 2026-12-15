@@ -1244,7 +1244,7 @@ public class AnsibleRunner extends AbstractExecScript implements RunnableTask<An
     }
 
     private String vaultIdPasswordPrompt(String label) {
-        // VAULT_ID_LABEL leaves '.' as the only regex metacharacter; ansible-runner uses Python's re, which has no \Q...\E.
+        // VAULT_ID_LABEL leaves '.' as the only regex metacharacter, and Python's re has no \Q...\E.
         return VAULT_ID_PASSWORD_PROMPT_FORMAT.formatted(label.replace(".", "\\."));
     }
 
