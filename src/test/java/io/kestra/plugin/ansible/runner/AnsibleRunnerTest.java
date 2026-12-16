@@ -28,6 +28,7 @@ import io.kestra.core.runners.RunContextFactory;
 import io.kestra.core.serializers.JacksonMapper;
 import io.kestra.core.storages.StorageInterface;
 import io.kestra.core.utils.TestsUtils;
+import io.kestra.plugin.ansible.LogAwait;
 import io.kestra.plugin.ansible.runner.models.Inventory;
 import io.kestra.plugin.ansible.runner.models.LogsMode;
 import io.kestra.plugin.ansible.runner.models.Project;
@@ -634,7 +635,7 @@ class AnsibleRunnerTest {
         assertThat(failedTask.getState().getCurrent(), is(State.Type.FAILED));
 
         TestsUtils.awaitLogs(logs, l -> task2.getId().equals(l.getTaskRunId()), 3);
-        TestsUtils.awaitLog(logs, l -> failedTask.getId().equals(l.getTaskRunId()));
+        LogAwait.awaitLog(logs, l -> failedTask.getId().equals(l.getTaskRunId()));
         receive.blockLast();
 
         var task2Logs = logs.stream()
@@ -965,6 +966,18 @@ class AnsibleRunnerTest {
         var e = assertThrows(IllegalArgumentException.class, () -> task.run(newRunContext()));
 
         assertThat(e.getMessage(), containsString("runnerEnv"));
+    }
+
+    @Test
+    void legacyEnvVaultPassword_isRejectedWithoutLeakingIt() {
+        var task = capturedTask(CapturingTaskRunner.builder().build())
+            .env(Property.ofValue(Map.of("vaultPassword", "s3cr3t-vault")))
+            .build();
+
+        var e = assertThrows(IllegalArgumentException.class, () -> task.run(newRunContext()));
+
+        assertThat(e.getMessage(), containsString("vaultPassword under 'runnerEnv'"));
+        assertThat(e.getMessage(), not(containsString("s3cr3t-vault")));
     }
 
     private static AnsibleRunner.AnsibleRunnerBuilder<?, ?> capturedTask(CapturingTaskRunner runner) {

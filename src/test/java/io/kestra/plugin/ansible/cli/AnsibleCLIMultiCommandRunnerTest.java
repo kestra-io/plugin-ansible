@@ -26,6 +26,7 @@ import io.kestra.core.storages.StorageInterface;
 import io.kestra.core.tenant.TenantService;
 import io.kestra.core.utils.IdUtils;
 import io.kestra.core.utils.TestsUtils;
+import io.kestra.plugin.ansible.LogAwait;
 import io.kestra.plugin.scripts.exec.scripts.models.DockerOptions;
 import io.kestra.plugin.scripts.exec.scripts.models.ScriptOutput;
 import io.kestra.plugin.scripts.runner.docker.Docker;
@@ -172,7 +173,7 @@ class AnsibleCLIMultiCommandRunnerTest {
         {
             try {
                 // the image may have to be pulled first, so give it time to reach the first command
-                TestsUtils.awaitLog(logs, l -> l.getMessage() != null && l.getMessage().contains("FIRST_2"));
+                LogAwait.awaitLog(logs, l -> l.getMessage() != null && l.getMessage().contains("FIRST_2"));
                 killedAt.set(System.nanoTime());
                 task.kill();
             } catch (Exception e) {
