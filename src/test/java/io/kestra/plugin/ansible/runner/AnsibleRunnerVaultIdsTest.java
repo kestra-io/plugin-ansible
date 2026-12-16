@@ -3,6 +3,8 @@ package io.kestra.plugin.ansible.runner;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.time.Duration;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
@@ -36,6 +38,8 @@ class AnsibleRunnerVaultIdsTest {
     private static final String PROD_SECRET = "prod-vault-pass-222";
     private static final String DEV_PROMPT = "^Vault password \\(dev\\):\\s*?$";
     private static final String PROD_EU_PROMPT = "^Vault password \\(prod\\.eu\\):\\s*?$";
+    private static final String BROAD_PROMPT = "^Vault password.*";
+    private static final String BECOME_PROMPT = "^BECOME password.*";
     // ansible-vault 2.22.1 ciphertexts of DEFAULT_SECRET, DEV_SECRET (dev) and PROD_SECRET (prod.eu)
     private static final String VAULTED_PLAYBOOK = """
         - hosts: localhost
@@ -75,11 +79,16 @@ class AnsibleRunnerVaultIdsTest {
 
     private RunContext newRunContext() {
         var dummyTask = AnsibleRunner.builder().id(IdUtils.create()).type(AnsibleRunner.class.getName()).build();
+        var configuredPasswords = new LinkedHashMap<String, String>();
+        configuredPasswords.put(BROAD_PROMPT, "broad-pass");
+        configuredPasswords.put(DEV_PROMPT, "stale-dev-pass");
+        configuredPasswords.put(BECOME_PROMPT, "become-pass");
         var runContext = (DefaultRunContext) runContextFactory.of(
             dummyTask,
             Map.of(
                 "vaultIds", Map.of("dev", DEV_SECRET, "prod.eu", PROD_SECRET),
-                "defaultVaultSecret", DEFAULT_SECRET
+                "defaultVaultSecret", DEFAULT_SECRET,
+                "passwords", configuredPasswords
             )
         );
         return runContextFactory.initializer().forExecutor(runContext);
@@ -109,7 +118,7 @@ class AnsibleRunnerVaultIdsTest {
             )
             .build();
         var runnerEnv = RunnerEnv.builder()
-            .passwords(Property.ofValue(Map.of(DEV_PROMPT, "stale-dev-pass")))
+            .passwords(Property.ofExpression("{{ passwords }}"))
             .vaultPassword(Property.ofExpression("{{ defaultVaultSecret }}"))
             .vaultIds(Property.ofExpression("{{ vaultIds }}"))
             .build();
@@ -130,10 +139,14 @@ class AnsibleRunnerVaultIdsTest {
                 Map.of(
                     "^Vault password:\\s*?$", DEFAULT_SECRET,
                     DEV_PROMPT, DEV_SECRET,
-                    PROD_EU_PROMPT, PROD_SECRET
+                    PROD_EU_PROMPT, PROD_SECRET,
+                    BROAD_PROMPT, "broad-pass",
+                    BECOME_PROMPT, "become-pass"
                 )
             )
         );
+        // ansible-runner uses the first match, so a broad pattern must not come before a vault prompt.
+        assertThat(List.copyOf(passwords.keySet()), is(List.of("^Vault password:\\s*?$", DEV_PROMPT, PROD_EU_PROMPT, BROAD_PROMPT, BECOME_PROMPT)));
 
         try (var is = runContext.storage().getFile(output.getOutputLogFile())) {
             var logContent = new String(is.readAllBytes(), StandardCharsets.UTF_8);
@@ -155,6 +168,7 @@ class AnsibleRunnerVaultIdsTest {
             .timeout(Property.ofValue(Duration.ofMinutes(3)))
             .runnerEnv(
                 RunnerEnv.builder()
+                    .passwords(Property.ofValue(Map.of(BROAD_PROMPT, "broad-pass")))
                     .vaultPassword(Property.ofValue(DEFAULT_SECRET))
                     .vaultIds(Property.ofValue(Map.of("dev", DEV_SECRET, "prod.eu", PROD_SECRET)))
                     .build()
@@ -179,20 +193,22 @@ class AnsibleRunnerVaultIdsTest {
 
     @Test
     void invalidVaultIdLabelsFailWithAClearMessage() {
-        var blank = "runnerEnv.vaultIds contains a blank vault ID label";
-        assertInvalidLabel("", blank);
-        assertInvalidLabel("  ", blank);
-        for (var label : List.of("dev team", "dev@corp", "-prod", ".prod", "a'b", "x\"y\"", "dev;id")) {
-            assertInvalidLabel(label, "runnerEnv.vaultIds label '%s' is invalid".formatted(label));
+        for (var label : List.of("", "  ", "dev team", "dev@corp", "-prod", ".prod", "a'b", "x\"y\"", "dev;id")) {
+            var runContext = newRunContext();
+            var runnerEnv = RunnerEnv.builder().vaultIds(Property.ofValue(Map.of(label, "pass"))).build();
+
+            var e = assertThrows(IllegalArgumentException.class, () -> task(ComprehensiveMockRunner.builder().build(), runnerEnv).run(runContext));
+            assertThat(e.getMessage(), containsString("runnerEnv.vaultIds label '%s' is invalid".formatted(label)));
         }
     }
 
-    private void assertInvalidLabel(String label, String expectedMessage) {
+    @Test
+    void nullPasswordFailsAndNamesThePrompt() {
         var runContext = newRunContext();
-        var runnerEnv = RunnerEnv.builder().vaultIds(Property.ofValue(Map.of(label, "pass"))).build();
+        var runnerEnv = RunnerEnv.builder().passwords(Property.ofValue(Collections.singletonMap(BECOME_PROMPT, null))).build();
 
         var e = assertThrows(IllegalArgumentException.class, () -> task(ComprehensiveMockRunner.builder().build(), runnerEnv).run(runContext));
-        assertThat(e.getMessage(), containsString(expectedMessage));
+        assertThat(e.getMessage(), containsString("runnerEnv.passwords['%s']".formatted(BECOME_PROMPT)));
     }
 
     @Test

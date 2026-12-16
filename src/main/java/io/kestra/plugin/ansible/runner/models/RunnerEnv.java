@@ -35,7 +35,7 @@ public class RunnerEnv {
 
     @Schema(
         title = "Interactive prompt passwords for /runner/env/passwords",
-        description = "Mapping of prompt regex/strings to passwords for Vault, sudo, Cisco enable secrets, etc. All values in this map are guaranteed to be masked across all streamed logs, output log files, and packaged artifacts."
+        description = "Mapping of prompt regex/strings to passwords for Vault, sudo, Cisco enable secrets, etc. ansible-runner answers a prompt with the first pattern that matches it. The `vaultPassword` and `vaultIds` prompts always come first, so a broad pattern such as `^Vault password.*` never answers them. A password that renders to null fails before the run and names the prompt. All values in this map are guaranteed to be masked across all streamed logs, output log files, and packaged artifacts."
     )
     @PluginProperty(group = "connection", secret = true)
     @ToString.Exclude
