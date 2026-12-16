@@ -1189,20 +1189,29 @@ public class AnsibleRunner extends AbstractExecScript implements RunnableTask<An
     }
 
     private Map<String, String> renderPasswords(RunContext runContext, String rVaultPassword, Map<String, String> rVaultIds) throws IllegalVariableEvaluationException {
-        var rPasswords = new HashMap<String, String>();
-        if (this.runnerEnv != null && this.runnerEnv.getPasswords() != null) {
-            var rConfigured = runContext.render(this.runnerEnv.getPasswords()).asMap(String.class, String.class);
-            if (rConfigured != null) {
-                rPasswords.putAll(rConfigured);
-            }
-        }
+        // ansible-runner answers with the first matching pattern, so the exact vault prompts go before the user's patterns.
+        var rPasswords = new LinkedHashMap<String, String>();
         if (rVaultPassword != null) {
             rPasswords.put(VAULT_PASSWORD_PROMPT, rVaultPassword);
         }
         for (var entry : rVaultIds.entrySet()) {
             rPasswords.put(vaultIdPasswordPrompt(entry.getKey()), entry.getValue());
         }
-        return Map.copyOf(rPasswords);
+        if (this.runnerEnv != null && this.runnerEnv.getPasswords() != null) {
+            var rConfigured = runContext.render(this.runnerEnv.getPasswords()).asMap(String.class, String.class);
+            if (rConfigured != null) {
+                rConfigured.forEach(rPasswords::putIfAbsent);
+            }
+        }
+        for (var entry : rPasswords.entrySet()) {
+            // ansible-runner never answers a prompt whose password is null, and the run hangs.
+            if (entry.getValue() == null) {
+                throw new IllegalArgumentException(
+                    "runnerEnv.passwords['%s'] rendered to null. Set a password for this prompt or remove it.".formatted(entry.getKey())
+                );
+            }
+        }
+        return rPasswords;
     }
 
     private String renderVaultPassword(RunContext runContext) throws IllegalVariableEvaluationException {
@@ -1287,22 +1296,17 @@ public class AnsibleRunner extends AbstractExecScript implements RunnableTask<An
         return rVaultIds;
     }
 
-    private void validateVaultIdLabel(String label) {
-        if (label == null || label.isBlank()) {
+    private void validateVaultIdLabel(String rLabel) {
+        if (!VAULT_ID_LABEL.matcher(rLabel).matches()) {
             throw new IllegalArgumentException(
-                "runnerEnv.vaultIds contains a blank vault ID label. Use a non-empty label such as 'dev' or 'prod'."
-            );
-        }
-        if (!VAULT_ID_LABEL.matcher(label).matches()) {
-            throw new IllegalArgumentException(
-                "runnerEnv.vaultIds label '%s' is invalid: use letters, digits, '_', '.' or '-', starting with a letter, digit or '_'.".formatted(label)
+                "runnerEnv.vaultIds label '%s' is invalid: use letters, digits, '_', '.' or '-', starting with a letter, digit or '_'.".formatted(rLabel)
             );
         }
     }
 
-    private String vaultIdPasswordPrompt(String label) {
+    private String vaultIdPasswordPrompt(String rLabel) {
         // VAULT_ID_LABEL leaves '.' as the only regex metacharacter, and Python's re has no \Q...\E.
-        return VAULT_ID_PASSWORD_PROMPT_FORMAT.formatted(label.replace(".", "\\."));
+        return VAULT_ID_PASSWORD_PROMPT_FORMAT.formatted(rLabel.replace(".", "\\."));
     }
 
     private Map<String, Object> populateEnvDir(RunContext runContext, Path envDir, Map<String, String> rPasswords, boolean askVaultPass, boolean useVaultPasswordFile,
