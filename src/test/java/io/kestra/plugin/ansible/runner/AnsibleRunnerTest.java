@@ -635,6 +635,7 @@ class AnsibleRunnerTest {
         assertThat(failedTask.getState().getCurrent(), is(State.Type.FAILED));
 
         TestsUtils.awaitLogs(logs, l -> task2.getId().equals(l.getTaskRunId()), 3);
+        LogAwait.awaitLog(logs, l -> rescuedTask.getId().equals(l.getTaskRunId()));
         LogAwait.awaitLog(logs, l -> failedTask.getId().equals(l.getTaskRunId()));
         receive.blockLast();
 
