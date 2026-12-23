@@ -59,4 +59,39 @@ class SecretMaskerTest {
 
         assertThat(masker.mask("pwd 84736251 port 8080"), is("pwd *** port 8080"));
     }
+
+    @Test
+    void testMaskMapRecursivelyMasksSecretsAndPreservesTypes() {
+        var masker = new SecretMasker();
+        masker.add("super-secret-token");
+        masker.addSensitiveValues(Map.of("vault_password", 84736251));
+
+        var nested = new java.util.LinkedHashMap<String, Object>();
+        nested.put("note", "Bearer super-secret-token");
+        nested.put("nullable", null);
+        nested.put("pin", 84736251);
+        nested.put("port", 8080);
+
+        var input = new java.util.LinkedHashMap<String, Object>();
+        input.put("version", "2.4.1");
+        input.put("enabled", true);
+        input.put("count", 3);
+        input.put("items", java.util.List.of("ok", "leak=super-secret-token", 42));
+        input.put("nested", nested);
+
+        var masked = masker.maskMap(input);
+
+        assertThat(masked.get("version"), is("2.4.1"));
+        assertThat(masked.get("enabled"), is(true));
+        assertThat(masked.get("count"), is(3));
+        assertThat(masked.get("items"), is(java.util.List.of("ok", "leak=***", 42)));
+
+        @SuppressWarnings("unchecked")
+        var maskedNested = (Map<String, Object>) masked.get("nested");
+        assertThat(maskedNested.get("note"), is("Bearer ***"));
+        assertThat(maskedNested.containsKey("nullable"), is(true));
+        assertThat(maskedNested.get("nullable"), is((Object) null));
+        assertThat(maskedNested.get("pin"), is("***"));
+        assertThat(maskedNested.get("port"), is(8080));
+    }
 }

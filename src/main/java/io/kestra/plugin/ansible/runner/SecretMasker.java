@@ -8,6 +8,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -91,6 +92,48 @@ final class SecretMasker {
             masked = masked.replace(secret, MASK);
         }
         return masked;
+    }
+
+    Map<String, Object> maskMap(Map<String, Object> map) {
+        if (map == null || map.isEmpty() || ordered.isEmpty()) {
+            return map;
+        }
+        var result = new LinkedHashMap<String, Object>(map.size());
+        for (var entry : map.entrySet()) {
+            var key = entry.getKey() != null ? mask(entry.getKey()) : null;
+            result.put(key, maskValue(entry.getValue()));
+        }
+        return result;
+    }
+
+    Object maskValue(Object value) {
+        if (value == null || ordered.isEmpty()) {
+            return value;
+        }
+        if (value instanceof String s) {
+            return mask(s);
+        }
+        if (value instanceof Map<?, ?> map) {
+            var masked = new LinkedHashMap<Object, Object>(map.size());
+            for (var entry : map.entrySet()) {
+                var key = entry.getKey() instanceof String k ? mask(k) : entry.getKey();
+                masked.put(key, maskValue(entry.getValue()));
+            }
+            return masked;
+        }
+        if (value instanceof List<?> list) {
+            var masked = new ArrayList<Object>(list.size());
+            for (var item : list) {
+                masked.add(maskValue(item));
+            }
+            return masked;
+        }
+        if (value instanceof Number number) {
+            var digits = number.toString();
+            var maskedDigits = mask(digits);
+            return maskedDigits.equals(digits) ? number : maskedDigits;
+        }
+        return value;
     }
 
     // Rewrites every text file under the directory with secrets masked, before it is archived.

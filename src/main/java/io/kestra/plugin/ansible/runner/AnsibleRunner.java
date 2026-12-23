@@ -196,6 +196,38 @@ import lombok.experimental.SuperBuilder;
                     runnerEnv:
                       vaultPassword: "{{ secret('ANSIBLE_VAULT_PASSWORD') }}"
                 """
+        ),
+        @Example(
+            title = "Publish structured outputs from an Ansible playbook using `ansible.builtin.set_stats` and consume them in a downstream Kestra task.",
+            full = true,
+            code = """
+                id: run_ansible_set_stats
+                namespace: company.team
+
+                tasks:
+                  - id: run_ansible
+                    type: io.kestra.plugin.ansible.runner.AnsibleRunner
+                    project:
+                      content: |
+                        - hosts: localhost
+                          gather_facts: false
+                          tasks:
+                            - name: Publish workflow artifacts
+                              ansible.builtin.set_stats:
+                                data:
+                                  deployed_version: "2.4.1"
+                                  host_count: 3
+                                  endpoints:
+                                    - "10.0.1.10"
+                                    - "10.0.1.11"
+                    inventory:
+                      content: |
+                        localhost ansible_connection=local
+
+                  - id: use_artifacts
+                    type: io.kestra.plugin.core.log.Log
+                    message: "Deployed version {{ outputs.run_ansible.artifacts.deployed_version }} across {{ outputs.run_ansible.artifacts.host_count }} hosts"
+                """
         )
     }
 )
@@ -536,6 +568,10 @@ public class AnsibleRunner extends AbstractExecScript implements RunnableTask<An
                     secretMasker.addSensitiveValues(rEnvVars);
                 }
             }
+            if (this.getEnv() != null) {
+                var rContainerEnv = runContext.render(this.getEnv()).asMap(String.class, String.class);
+                secretMasker.addSensitiveValues(rContainerEnv);
+            }
 
             logConsumer = new AnsibleRunnerLogConsumer(
                 runContext,
@@ -616,6 +652,7 @@ public class AnsibleRunner extends AbstractExecScript implements RunnableTask<An
                 consolidatedResults.put("rc", telemetry.rc);
                 consolidatedResults.put("summary", telemetry.summary);
                 consolidatedResults.put("stats", telemetry.stats);
+                consolidatedResults.put("artifacts", telemetry.artifacts);
                 consolidatedResults.put("failedHosts", telemetry.failedHosts);
                 consolidatedResults.put("failedTasks", telemetry.failedTasks);
 
@@ -683,10 +720,11 @@ public class AnsibleRunner extends AbstractExecScript implements RunnableTask<An
                 .changed(rOutputSummary ? telemetry.summary.getChanged() : null)
                 .failedHosts(telemetry.failedHosts)
                 .stats(telemetry.stats)
+                .artifacts(telemetry.artifacts)
                 .summary(rOutputSummary ? telemetry.summary : null)
                 .build();
 
-            // Check output size against maxOutputsSize after storing results; truncate stats and failedHosts to preserve URIs
+            // Check output size against maxOutputsSize after storing results; truncate inline maps/lists to preserve URIs
             var rMaxOutputsSize = runContext.render(this.maxOutputsSize).as(Long.class).orElse(DEFAULT_MAX_OUTPUTS_SIZE);
             var outputBytes = JacksonMapper.ofJson().writeValueAsBytes(output);
             if (outputBytes.length > rMaxOutputsSize) {
@@ -700,6 +738,18 @@ public class AnsibleRunner extends AbstractExecScript implements RunnableTask<An
                     .failedHosts(List.of())
                     .stats(Map.of())
                     .build();
+
+                var reducedBytes = JacksonMapper.ofJson().writeValueAsBytes(output);
+                if (reducedBytes.length > rMaxOutputsSize && output.getArtifacts() != null && !output.getArtifacts().isEmpty()) {
+                    runContext.logger().warn(
+                        "Ansible task output ({} bytes) still exceeds configured maxOutputsSize of {} bytes after truncating failedHosts and stats. " +
+                            "Truncating inline artifacts (set_stats) to fit limit. Complete artifacts remain stored in {}",
+                        reducedBytes.length, rMaxOutputsSize, resultsUri
+                    );
+                    output = output.toBuilder()
+                        .artifacts(Map.of())
+                        .build();
+                }
             }
 
             var rFailOnErrors = runContext.render(this.failOnErrors).as(Boolean.class).orElse(true);
@@ -1650,6 +1700,7 @@ public class AnsibleRunner extends AbstractExecScript implements RunnableTask<An
         var failedHostsSet = new LinkedHashSet<String>();
         var failedTasks = new ArrayList<Map<String, Object>>();
         var stats = new HashMap<String, Object>();
+        var artifacts = new LinkedHashMap<String, Object>();
         var summaryBuilder = RunnerSummary.builder()
             .ok(0)
             .changed(0)
@@ -1893,6 +1944,18 @@ public class AnsibleRunner extends AbstractExecScript implements RunnableTask<An
                                             failedHostsSet.add(h);
                                     }
                                 }
+
+                                var artifactDataNode = eventData.path("artifact_data");
+                                if (artifactDataNode.isObject() && !artifactDataNode.isEmpty()) {
+                                    var parsedArtifacts = JacksonMapper.ofJson().convertValue(
+                                        artifactDataNode,
+                                        new TypeReference<LinkedHashMap<String, Object>>() {
+                                        }
+                                    );
+                                    if (parsedArtifacts != null && !parsedArtifacts.isEmpty()) {
+                                        artifacts.putAll(secretMasker.maskMap(parsedArtifacts));
+                                    }
+                                }
                             }
                         } catch (Exception e) {
                             runContext.logger().warn("Failed to parse job event json: {}", e.getMessage());
@@ -1923,7 +1986,7 @@ public class AnsibleRunner extends AbstractExecScript implements RunnableTask<An
             })
             .toList();
 
-        return new ExecutionTelemetry(status, rc, runnerOutputTail, new ArrayList<>(failedHostsSet), stats, summaryBuilder.build(), failedTasks, taskEntries);
+        return new ExecutionTelemetry(status, rc, runnerOutputTail, new ArrayList<>(failedHostsSet), stats, artifacts, summaryBuilder.build(), failedTasks, taskEntries);
     }
 
     private static boolean isTerminalHostEvent(String event) {
@@ -2036,6 +2099,7 @@ public class AnsibleRunner extends AbstractExecScript implements RunnableTask<An
         String runnerOutputTail,
         List<String> failedHosts,
         Map<String, Object> stats,
+        Map<String, Object> artifacts,
         RunnerSummary summary,
         List<Map<String, Object>> failedTasks,
         List<DynamicTaskRunHelper.TaskEntry> tasks) {
@@ -2090,6 +2154,17 @@ public class AnsibleRunner extends AbstractExecScript implements RunnableTask<An
 
         @Schema(title = "Host-by-host statistics map")
         private Map<String, Object> stats;
+
+        @Schema(
+            title = "Workflow artifacts published via Ansible set_stats",
+            description = """
+                Key-value map populated by `ansible.builtin.set_stats` (with `per_host: false`, the default) and captured from `playbook_on_stats` (`event_data.artifact_data`).
+                Values are accessible in downstream tasks via `{{ outputs.<taskId>.artifacts.<key> }}`.
+                Configured runner secrets (from `runnerEnv` and sensitive keys in `env`) are automatically masked, and payloads exceeding `maxOutputsSize` are truncated inline while remaining available in `resultsUri`.
+                Do not emit raw credentials, tokens, or Vault-decrypted secrets via `set_stats`: Ansible's `no_log: true` does not redact `artifact_data`, and task outputs are persisted unencrypted in execution state. Store secrets in a secret manager and pass only references or metadata.
+                """
+        )
+        private Map<String, Object> artifacts;
 
         @Schema(title = "Structured summary metrics")
         private RunnerSummary summary;
